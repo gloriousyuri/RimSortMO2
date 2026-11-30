@@ -1272,3 +1272,44 @@ QLabel#FilterBadge {
     font-size: 10px;
     font-weight: bold;
 }
+
+/* Mod library pane (tree), mirrors the mod list styling */
+QTreeWidget#ModLibrary {
+    color: #d6e0f3;
+    show-decoration-selected: 1;
+    background-color: #101820;
+    border-style: solid;
+    border-color: #3b4a64;
+    border-width: 1px;
+    border-radius: 3px;
+    padding-right: 5px;
+}
+QTreeWidget#ModLibrary::item {
+    border: 0px;
+    padding: 1px 0px;
+}
+QTreeWidget#ModLibrary::item:selected:!active {
+    background: #2e3a4f;
+}
+QTreeWidget#ModLibrary::item:selected:active {
+    background: #4a5a7a;
+}
+QTreeWidget#ModLibrary::item:hover {
+    background: #1f2e38;
+}
+QTreeWidget#ModLibrary::indicator {
+    width: 13px;
+    height: 13px;
+    border: 1px solid #3b4a64;
+    border-radius: 3px;
+    background-color: #101820;
+}
+QTreeWidget#ModLibrary::indicator:checked {
+    background-color: #2d6aa3;
+}
+QTreeWidget#ModLibrary::indicator:unchecked {
+    background-color: #3b4a64;
+}
+QTreeWidget#ModLibrary::indicator:hover {
+    border: 1px solid #4a5a7a;
+}

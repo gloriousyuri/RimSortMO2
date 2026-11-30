@@ -59,6 +59,7 @@ from PySide6.QtWidgets import (
     QProgressDialog,
     QPushButton,
     QSplitter,
+    QStackedWidget,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -123,6 +124,7 @@ from app.views.dialogue import (
 )
 from app.views.divider_widget import DividerItemInner
 from app.views.filter_panel import FilterButton
+from app.views.library_panel import LibraryPanel
 
 
 class ModListItemInner(QWidget):
@@ -4309,6 +4311,10 @@ class ModsPanel(QWidget):
     # userData; avoid index-based mappings which are fragile if ordering
     # changes or items are hidden.
 
+    def _show_library(self) -> None:
+        self.left_stack.setCurrentWidget(self.library_panel)
+        self.library_panel.schedule_refresh()
+
     def update_sort_ui_from_settings(self) -> None:
         """
         Update the inactive mods sort UI elements from settings.
@@ -4470,6 +4476,26 @@ class ModsPanel(QWidget):
         self.inactive_panel.addWidget(self.inactive_mods_label)
         self.inactive_panel.addLayout(self.inactive_mods_search_layout)
         self.inactive_panel.addWidget(self.inactive_mods_list)
+
+        # MO2 style library pane. It replaces the Inactive list on the left;
+        # the classic Inactive list is still one click away.
+        self.library_panel = LibraryPanel(
+            settings=self.settings,
+            metadata_controller=self.metadata_controller,
+            active_list=self.active_mods_list,
+            inactive_list=self.inactive_mods_list,
+        )
+        self.back_to_library_button = QPushButton(self.tr("Back to Library"))
+        self.inactive_panel.addWidget(self.back_to_library_button)
+        self.left_stack = QStackedWidget()
+        self.lists_splitter.replaceWidget(0, self.left_stack)
+        self.left_stack.addWidget(self.library_panel)
+        self.left_stack.addWidget(self.inactive_container)
+        self.left_stack.setCurrentWidget(self.library_panel)
+        self.library_panel.show_inactive_list_signal.connect(
+            lambda: self.left_stack.setCurrentWidget(self.inactive_container)
+        )
+        self.back_to_library_button.clicked.connect(self._show_library)
 
         # Connect signals and slots
         self.connect_signals()

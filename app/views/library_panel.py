@@ -1,0 +1,805 @@
+"""
+Mod library pane (Mod Organizer 2 style left pane).
+
+Shows every installed mod with a checkbox. Ticking a mod activates it
+(moves it into the Active list, which is the real load order) and
+unticking deactivates it. The order of this pane is purely cosmetic: the
+user can drag mods around freely and group them under named, collapsible,
+coloured separators. That layout is saved per instance and never touches
+the load order.
+"""
+
+import json
+from pathlib import Path
+from typing import Any
+
+from loguru import logger
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QDropEvent, QFont
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QColorDialog,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QMenu,
+    QPushButton,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QTreeWidgetItemIterator,
+    QVBoxLayout,
+    QWidget,
+)
+
+from app.controllers.metadata_controller import MetadataController
+from app.models.settings import Settings
+
+LAYOUT_FILE_NAME = "mod_library.json"
+LAYOUT_VERSION = 1
+
+KIND_ROLE = Qt.ItemDataRole.UserRole
+KEY_ROLE = Qt.ItemDataRole.UserRole + 1
+COLOR_ROLE = Qt.ItemDataRole.UserRole + 2
+
+KIND_MOD = "mod"
+KIND_SEP = "sep"
+
+
+def _at(parent: QTreeWidgetItem, index: int) -> QTreeWidgetItem:
+    child = parent.child(index)
+    assert child is not None
+    return child
+
+
+def _take(parent: QTreeWidgetItem, index: int) -> QTreeWidgetItem:
+    child = parent.takeChild(index)
+    assert child is not None
+    return child
+
+
+# ---------------------------------------------------------------------------
+# Pure layout helpers (no Qt), kept separate so they are easy to test.
+# ---------------------------------------------------------------------------
+
+
+def load_layout(path: Path) -> list[dict[str, Any]]:
+    """Read the saved library layout. Returns [] if missing or broken."""
+    try:
+        if not path.exists():
+            return []
+        data = json.loads(path.read_text(encoding="utf-8"))
+        entries = data.get("entries", []) if isinstance(data, dict) else []
+        return [e for e in entries if isinstance(e, dict) and "type" in e]
+    except Exception as e:
+        logger.warning(f"Could not read mod library layout {path}: {e}")
+        return []
+
+
+def save_layout(path: Path, entries: list[dict[str, Any]]) -> None:
+    """Write the library layout atomically."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(
+            json.dumps(
+                {"version": LAYOUT_VERSION, "entries": entries},
+                indent=2,
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        tmp.replace(path)
+    except Exception as e:
+        logger.warning(f"Could not save mod library layout {path}: {e}")
+
+
+def merge_layout(
+    entries: list[dict[str, Any]], installed: list[str]
+) -> list[dict[str, Any]]:
+    """
+    Combine a saved layout with the currently installed mods.
+
+    Mods in the layout that are no longer installed are dropped, mods that
+    are installed but not in the layout are appended at the end (in the
+    order given). Separators are always kept, even when empty.
+    """
+    installed_set = set(installed)
+    seen: set[str] = set()
+    result: list[dict[str, Any]] = []
+    for entry in entries:
+        if entry.get("type") == KIND_SEP:
+            mods = [
+                m for m in entry.get("mods", []) if m in installed_set and m not in seen
+            ]
+            seen.update(mods)
+            result.append(
+                {
+                    "type": KIND_SEP,
+                    "name": str(entry.get("name", "")),
+                    "collapsed": bool(entry.get("collapsed", False)),
+                    "color": entry.get("color"),
+                    "mods": mods,
+                }
+            )
+        elif entry.get("type") == KIND_MOD:
+            mod = entry.get("path")
+            if mod in installed_set and mod not in seen:
+                seen.add(mod)
+                result.append({"type": KIND_MOD, "path": mod})
+    for mod in installed:
+        if mod not in seen:
+            seen.add(mod)
+            result.append({"type": KIND_MOD, "path": mod})
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Widgets
+# ---------------------------------------------------------------------------
+
+
+class LibraryTree(QTreeWidget):
+    """Tree with separators as top-level groups and mods as leaves."""
+
+    layout_changed_signal = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("ModLibrary")
+        self.setHeaderHidden(True)
+        self.setColumnCount(1)
+        self.setRootIsDecorated(True)
+        self.setIndentation(14)
+        self.setUniformRowHeights(True)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.invisibleRootItem().setFlags(
+            self.invisibleRootItem().flags() | Qt.ItemFlag.ItemIsDropEnabled
+        )
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        super().dropEvent(event)
+        self.normalize()
+        self.layout_changed_signal.emit()
+
+    def normalize(self) -> None:
+        """
+        Keep the tree two levels deep: separators only at the top level and
+        mods never holding children. Anything Qt nested by a drop is lifted
+        out to sit right after its old parent.
+        """
+        root = self.invisibleRootItem()
+        i = 0
+        while i < root.childCount():
+            top = _at(root, i)
+            if top.data(0, KIND_ROLE) == KIND_MOD:
+                # Mods can't hold children: lift them out after the mod
+                insert_at = i + 1
+                while top.childCount():
+                    child = _take(top, 0)
+                    root.insertChild(insert_at, child)
+                    insert_at += 1
+            else:
+                j = 0
+                while j < top.childCount():
+                    child = _at(top, j)
+                    if child.data(0, KIND_ROLE) == KIND_SEP:
+                        # Separator dropped into a separator: move it to the
+                        # top level after its parent, together with any mods
+                        # that come after it inside that parent.
+                        _take(top, j)
+                        while top.childCount() > j:
+                            child.addChild(_take(top, j))
+                        root.insertChild(i + 1, child)
+                        break
+                    # Mod with children (dropped onto a mod)
+                    insert_at = j + 1
+                    while child.childCount():
+                        top.insertChild(insert_at, _take(child, 0))
+                        insert_at += 1
+                    j += 1
+            i += 1
+
+
+class LibraryPanel(QWidget):
+    """
+    MO2 style mod library. Talks directly to the existing Active and
+    Inactive ModListWidgets so every RimSort feature keeps working on them.
+    """
+
+    # Emitted when the user asks to see the classic inactive list instead
+    show_inactive_list_signal = Signal()
+
+    def __init__(
+        self,
+        settings: Settings,
+        metadata_controller: MetadataController,
+        active_list: Any,
+        inactive_list: Any,
+    ) -> None:
+        super().__init__()
+        self.settings = settings
+        self.metadata_controller = metadata_controller
+        self.active_list = active_list
+        self.inactive_list = inactive_list
+
+        self._mod_items: dict[str, QTreeWidgetItem] = {}
+        self._updating = False
+        self._syncing_selection = False
+        self._layout_path: Path | None = None
+
+        layout = QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        self.label = QLabel(self.tr("Mods [0/0]"))
+        self.label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.label.setObjectName("summaryValue")
+        layout.addWidget(self.label)
+
+        search_row = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setClearButtonEnabled(True)
+        self.search.setPlaceholderText(self.tr("Search mods..."))
+        self.search.textChanged.connect(self.apply_filter)
+        search_row.addWidget(self.search)
+        self.add_separator_button = QPushButton(self.tr("Add separator"))
+        self.add_separator_button.clicked.connect(lambda: self.add_separator())
+        search_row.addWidget(self.add_separator_button)
+        self.inactive_list_button = QPushButton(self.tr("Inactive list"))
+        self.inactive_list_button.setToolTip(
+            self.tr("Switch to RimSort's classic Inactive list")
+        )
+        self.inactive_list_button.clicked.connect(self.show_inactive_list_signal.emit)
+        search_row.addWidget(self.inactive_list_button)
+        layout.addLayout(search_row)
+
+        self.tree = LibraryTree()
+        layout.addWidget(self.tree)
+        self.setLayout(layout)
+
+        # Debounced refresh from the two mod lists
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.setInterval(60)
+        self._refresh_timer.timeout.connect(self.refresh)
+
+        # Debounced save
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(500)
+        self._save_timer.timeout.connect(self.save)
+
+        self.tree.itemChanged.connect(self._on_item_changed)
+        self.tree.itemExpanded.connect(self._on_expand_changed)
+        self.tree.itemCollapsed.connect(self._on_expand_changed)
+        self.tree.currentItemChanged.connect(self._on_current_item_changed)
+        self.tree.itemClicked.connect(self._on_item_clicked)
+        self.tree.layout_changed_signal.connect(self._on_layout_changed)
+        self.tree.customContextMenuRequested.connect(self._show_context_menu)
+
+        self.active_list.list_update_signal.connect(self.schedule_refresh)
+        self.inactive_list.list_update_signal.connect(self.schedule_refresh)
+        self.active_list.currentItemChanged.connect(self._on_list_current_changed)
+        self.active_list.itemClicked.connect(self._on_list_item_clicked)
+        self.inactive_list.currentItemChanged.connect(self._on_list_current_changed)
+
+    # ------------------------------------------------------------------
+    # Building / refreshing
+    # ------------------------------------------------------------------
+
+    def _current_layout_path(self) -> Path:
+        return Path(self.settings.current_instance_path) / LAYOUT_FILE_NAME
+
+    @staticmethod
+    def _real_uuids(paths: list[str]) -> list[str]:
+        from app.models.divider import is_divider_uuid
+
+        return [p for p in paths if not is_divider_uuid(p)]
+
+    def _installed_uuids(self) -> list[str]:
+        uuids: list[str] = []
+        seen: set[str] = set()
+        for p in self._real_uuids(self.active_list.paths) + self._real_uuids(
+            self.inactive_list.paths
+        ):
+            if p not in seen:
+                seen.add(p)
+                uuids.append(p)
+        # Sort new mods by name so first run is readable
+        return uuids
+
+    def _mod_name(self, uuid: str) -> str:
+        mod = self.metadata_controller.get_mod(uuid)
+        if mod is None:
+            return Path(uuid).name
+        return str(mod.name or Path(uuid).name)
+
+    def schedule_refresh(self, *_args: Any) -> None:
+        self._refresh_timer.start()
+
+    def refresh(self) -> None:
+        """Sync the tree with the current Active/Inactive lists."""
+        # Lists are mid-update (queued inserts), try again shortly
+        if (
+            len(self.active_list.paths) != self.active_list.count()
+            or len(self.inactive_list.paths) != self.inactive_list.count()
+        ):
+            self._refresh_timer.start()
+            return
+
+        layout_path = self._current_layout_path()
+        if layout_path != self._layout_path:
+            # First build, or the instance changed
+            if self._layout_path is not None:
+                self.save()
+            self._layout_path = layout_path
+            self._build_from_layout()
+        else:
+            self._sync_mods()
+        self._update_checks()
+        self.apply_filter(self.search.text())
+
+    def _build_from_layout(self) -> None:
+        assert self._layout_path is not None
+        installed = self._installed_uuids()
+        saved = load_layout(self._layout_path)
+        if not saved:
+            installed = sorted(installed, key=lambda u: self._mod_name(u).lower())
+        entries = merge_layout(saved, installed)
+
+        self._updating = True
+        try:
+            self.tree.clear()
+            self._mod_items.clear()
+            root = self.tree.invisibleRootItem()
+            collapse_later: list[QTreeWidgetItem] = []
+            for entry in entries:
+                if entry["type"] == KIND_SEP:
+                    sep = self._make_separator(
+                        entry["name"], entry.get("color"), parent=root
+                    )
+                    for uuid in entry["mods"]:
+                        self._make_mod_item(uuid, parent=sep)
+                    if entry.get("collapsed"):
+                        collapse_later.append(sep)
+                    else:
+                        sep.setExpanded(True)
+                else:
+                    self._make_mod_item(entry["path"], parent=root)
+            for sep in collapse_later:
+                sep.setExpanded(False)
+        finally:
+            self._updating = False
+
+    def _sync_mods(self) -> None:
+        """Add newly installed mods, drop removed ones, keep everything else."""
+        installed = self._installed_uuids()
+        installed_set = set(installed)
+        self._updating = True
+        try:
+            for uuid in list(self._mod_items):
+                if uuid in installed_set:
+                    continue
+                # Only forget a mod once it is really gone from disk/metadata
+                if self.metadata_controller.get_mod(uuid) is not None:
+                    continue
+                item = self._mod_items.pop(uuid)
+                parent = item.parent() or self.tree.invisibleRootItem()
+                parent.removeChild(item)
+            root = self.tree.invisibleRootItem()
+            added = False
+            for uuid in installed:
+                if uuid not in self._mod_items:
+                    self._make_mod_item(uuid, parent=root)
+                    added = True
+                else:
+                    item = self._mod_items[uuid]
+                    name = self._mod_name(uuid)
+                    if item.text(0) != name:
+                        item.setText(0, name)
+        finally:
+            self._updating = False
+        if added:
+            self._schedule_save()
+
+    def _update_checks(self) -> None:
+        active = set(self._real_uuids(self.active_list.paths))
+        self._updating = True
+        try:
+            for uuid, item in self._mod_items.items():
+                state = (
+                    Qt.CheckState.Checked if uuid in active else Qt.CheckState.Unchecked
+                )
+                if item.checkState(0) != state:
+                    item.setCheckState(0, state)
+        finally:
+            self._updating = False
+        self.label.setText(
+            self.tr("Mods [{active}/{total}]").format(
+                active=len(active & set(self._mod_items)), total=len(self._mod_items)
+            )
+        )
+
+    def _make_mod_item(self, uuid: str, parent: QTreeWidgetItem) -> QTreeWidgetItem:
+        item = QTreeWidgetItem()
+        item.setData(0, KIND_ROLE, KIND_MOD)
+        item.setData(0, KEY_ROLE, uuid)
+        item.setText(0, self._mod_name(uuid))
+        mod = self.metadata_controller.get_mod(uuid)
+        package_id = getattr(mod, "package_id", "") if mod else ""
+        item.setToolTip(0, f"{package_id}\n{uuid}" if package_id else uuid)
+        item.setFlags(
+            Qt.ItemFlag.ItemIsEnabled
+            | Qt.ItemFlag.ItemIsSelectable
+            | Qt.ItemFlag.ItemIsUserCheckable
+            | Qt.ItemFlag.ItemIsDragEnabled
+        )
+        item.setCheckState(0, Qt.CheckState.Unchecked)
+        parent.addChild(item)
+        self._mod_items[uuid] = item
+        return item
+
+    def _make_separator(
+        self, name: str, color: str | None, parent: QTreeWidgetItem
+    ) -> QTreeWidgetItem:
+        sep = QTreeWidgetItem()
+        sep.setData(0, KIND_ROLE, KIND_SEP)
+        sep.setText(0, name)
+        font = QFont(sep.font(0))
+        font.setBold(True)
+        sep.setFont(0, font)
+        sep.setFlags(
+            Qt.ItemFlag.ItemIsEnabled
+            | Qt.ItemFlag.ItemIsSelectable
+            | Qt.ItemFlag.ItemIsDragEnabled
+            | Qt.ItemFlag.ItemIsDropEnabled
+        )
+        sep.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
+        self._apply_separator_color(sep, color)
+        parent.addChild(sep)
+        return sep
+
+    @staticmethod
+    def _apply_separator_color(sep: QTreeWidgetItem, color: str | None) -> None:
+        # Colour the separator's text: item backgrounds are overridden by
+        # the theme stylesheets, text colour is not.
+        sep.setData(0, COLOR_ROLE, color)
+        if color:
+            sep.setForeground(0, QBrush(QColor(color)))
+        else:
+            sep.setData(0, Qt.ItemDataRole.ForegroundRole, None)
+
+    # ------------------------------------------------------------------
+    # Persistence
+    # ------------------------------------------------------------------
+
+    def layout_entries(self) -> list[dict[str, Any]]:
+        entries: list[dict[str, Any]] = []
+        root = self.tree.invisibleRootItem()
+        for i in range(root.childCount()):
+            top = _at(root, i)
+            if top.data(0, KIND_ROLE) == KIND_SEP:
+                entries.append(
+                    {
+                        "type": KIND_SEP,
+                        "name": top.text(0),
+                        "collapsed": not top.isExpanded(),
+                        "color": top.data(0, COLOR_ROLE),
+                        "mods": [
+                            _at(top, j).data(0, KEY_ROLE)
+                            for j in range(top.childCount())
+                            if _at(top, j).data(0, KIND_ROLE) == KIND_MOD
+                        ],
+                    }
+                )
+            else:
+                entries.append({"type": KIND_MOD, "path": top.data(0, KEY_ROLE)})
+        return entries
+
+    def _schedule_save(self) -> None:
+        self._save_timer.start()
+
+    def save(self) -> None:
+        if self._layout_path is None:
+            return
+        save_layout(self._layout_path, self.layout_entries())
+
+    def _on_layout_changed(self) -> None:
+        self._schedule_save()
+
+    def _on_expand_changed(self, item: QTreeWidgetItem) -> None:
+        if not self._updating:
+            self._schedule_save()
+
+    # ------------------------------------------------------------------
+    # Activating / deactivating
+    # ------------------------------------------------------------------
+
+    def _on_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
+        if self._updating or item.data(0, KIND_ROLE) != KIND_MOD:
+            return
+        uuid = item.data(0, KEY_ROLE)
+        if item.checkState(0) == Qt.CheckState.Checked:
+            self.activate([uuid])
+        else:
+            self.deactivate([uuid])
+
+    def activate(self, uuids: list[str]) -> None:
+        """Move mods from the Inactive list to the end of the Active list."""
+        aml, iml = self.active_list, self.inactive_list
+        moved = False
+        for uuid in uuids:
+            if uuid not in iml.paths:
+                continue
+            idx = iml.paths.index(uuid)
+            item = iml.item(idx)
+            iml.paths.remove(uuid)
+            iml.takeItem(idx)
+            aml.insertItem(aml.count(), item)
+            moved = True
+        if moved:
+            logger.debug(f"USER ACTION: library activated {len(uuids)} mod(s)")
+        self.schedule_refresh()
+
+    def deactivate(self, uuids: list[str]) -> None:
+        """Move mods from the Active list to the Inactive list."""
+        aml, iml = self.active_list, self.inactive_list
+        moved = False
+        for uuid in uuids:
+            if uuid not in aml.paths:
+                continue
+            idx = aml.paths.index(uuid)
+            item = aml.item(idx)
+            aml.paths.remove(uuid)
+            aml.takeItem(idx)
+            iml.insertItem(iml.count(), item)
+            moved = True
+        if moved:
+            logger.debug(f"USER ACTION: library deactivated {len(uuids)} mod(s)")
+        self.schedule_refresh()
+
+    # ------------------------------------------------------------------
+    # Selection sync with the Active / Inactive lists
+    # ------------------------------------------------------------------
+
+    def _show_mod_info(self, uuid: str) -> None:
+        """Select the mod in its real list so the info panel updates."""
+        for lst in (self.active_list, self.inactive_list):
+            if uuid in lst.paths:
+                item = lst.item(lst.paths.index(uuid))
+                if item is None:
+                    return
+                self._syncing_selection = True
+                try:
+                    already_current = lst.currentItem() is item
+                    # Changing the current item makes the list itself
+                    # update the info panel; only emit when it won't.
+                    lst.setCurrentItem(item)
+                    if lst is self.active_list:
+                        lst.scrollToItem(
+                            item, QAbstractItemView.ScrollHint.PositionAtCenter
+                        )
+                    if already_current:
+                        lst.mod_info_signal.emit(uuid, item)
+                finally:
+                    self._syncing_selection = False
+                return
+
+    def _on_current_item_changed(
+        self, current: QTreeWidgetItem | None, previous: QTreeWidgetItem | None
+    ) -> None:
+        if self._syncing_selection or current is None:
+            return
+        if current.data(0, KIND_ROLE) == KIND_MOD:
+            self._show_mod_info(current.data(0, KEY_ROLE))
+
+    def _on_item_clicked(self, item: QTreeWidgetItem, column: int) -> None:
+        # currentItemChanged doesn't fire when clicking the already-current
+        # item after looking at another list, so handle clicks too.
+        if item.data(0, KIND_ROLE) == KIND_MOD and not self._syncing_selection:
+            self._show_mod_info(item.data(0, KEY_ROLE))
+
+    def _on_list_current_changed(self, current: Any, previous: Any) -> None:
+        if self._syncing_selection or current is None:
+            return
+        data = current.data(Qt.ItemDataRole.UserRole)
+        if data is None or getattr(data, "is_divider", False):
+            return
+        self.highlight(data["path"])
+
+    def _on_list_item_clicked(self, item: Any) -> None:
+        self._on_list_current_changed(item, None)
+
+    def highlight(self, uuid: str) -> None:
+        """Select and scroll to a mod in the library."""
+        item = self._mod_items.get(uuid)
+        if item is None:
+            return
+        self._syncing_selection = True
+        try:
+            parent = item.parent()
+            if parent is not None and not parent.isExpanded():
+                parent.setExpanded(True)
+            self.tree.setCurrentItem(item)
+            self.tree.scrollToItem(item, QAbstractItemView.ScrollHint.EnsureVisible)
+        finally:
+            self._syncing_selection = False
+
+    # ------------------------------------------------------------------
+    # Search
+    # ------------------------------------------------------------------
+
+    def apply_filter(self, text: str) -> None:
+        pattern = text.strip().lower()
+        root = self.tree.invisibleRootItem()
+        for i in range(root.childCount()):
+            top = _at(root, i)
+            if top.data(0, KIND_ROLE) == KIND_SEP:
+                any_visible = False
+                for j in range(top.childCount()):
+                    child = _at(top, j)
+                    visible = self._matches(child, pattern)
+                    child.setHidden(not visible)
+                    any_visible = any_visible or visible
+                sep_match = bool(pattern) and pattern in top.text(0).lower()
+                if sep_match:
+                    for j in range(top.childCount()):
+                        _at(top, j).setHidden(False)
+                top.setHidden(bool(pattern) and not (any_visible or sep_match))
+            else:
+                top.setHidden(not self._matches(top, pattern))
+
+    def _matches(self, item: QTreeWidgetItem, pattern: str) -> bool:
+        if not pattern:
+            return True
+        if pattern in item.text(0).lower():
+            return True
+        return pattern in str(item.toolTip(0)).lower()
+
+    # ------------------------------------------------------------------
+    # Separators and context menu
+    # ------------------------------------------------------------------
+
+    def _top_level_index_for(self, item: QTreeWidgetItem | None) -> int:
+        root = self.tree.invisibleRootItem()
+        if item is None:
+            return root.childCount()
+        top = item.parent() or item
+        return root.indexOfChild(top)
+
+    def add_separator(self, above: QTreeWidgetItem | None = None) -> None:
+        name, ok = QInputDialog.getText(
+            self, self.tr("Add separator"), self.tr("Separator name:")
+        )
+        if not ok or not name.strip():
+            return
+        root = self.tree.invisibleRootItem()
+        index = (
+            self._top_level_index_for(above) if above is not None else root.childCount()
+        )
+        sep = self._make_separator(name.strip(), None, parent=root)
+        root.removeChild(sep)
+        root.insertChild(index, sep)
+        # Move selected mods into the new separator
+        selected = [
+            i for i in self.tree.selectedItems() if i.data(0, KIND_ROLE) == KIND_MOD
+        ]
+        for mod_item in selected:
+            parent = mod_item.parent() or root
+            parent.removeChild(mod_item)
+            sep.addChild(mod_item)
+        sep.setExpanded(True)
+        self._schedule_save()
+
+    def _rename_separator(self, sep: QTreeWidgetItem) -> None:
+        name, ok = QInputDialog.getText(
+            self,
+            self.tr("Rename separator"),
+            self.tr("Separator name:"),
+            text=sep.text(0),
+        )
+        if ok and name.strip():
+            sep.setText(0, name.strip())
+            self._schedule_save()
+
+    def _remove_separator(self, sep: QTreeWidgetItem) -> None:
+        """Remove a separator, keeping its mods in place."""
+        root = self.tree.invisibleRootItem()
+        index = root.indexOfChild(sep)
+        children = [_take(sep, 0) for _ in range(sep.childCount())]
+        root.removeChild(sep)
+        for offset, child in enumerate(children):
+            root.insertChild(index + offset, child)
+        self._schedule_save()
+
+    def _color_separator(self, sep: QTreeWidgetItem) -> None:
+        current = sep.data(0, COLOR_ROLE)
+        color = QColorDialog.getColor(
+            QColor(current) if current else QColor("#7a6a4f"), self
+        )
+        if color.isValid():
+            self._apply_separator_color(sep, color.name())
+            self._schedule_save()
+
+    def _clear_separator_color(self, sep: QTreeWidgetItem) -> None:
+        self._apply_separator_color(sep, None)
+        self._schedule_save()
+
+    def _mods_in(self, sep: QTreeWidgetItem) -> list[str]:
+        return [
+            _at(sep, j).data(0, KEY_ROLE)
+            for j in range(sep.childCount())
+            if _at(sep, j).data(0, KIND_ROLE) == KIND_MOD
+        ]
+
+    def _set_all_expanded(self, expanded: bool) -> None:
+        root = self.tree.invisibleRootItem()
+        for i in range(root.childCount()):
+            top = _at(root, i)
+            if top.data(0, KIND_ROLE) == KIND_SEP:
+                top.setExpanded(expanded)
+        self._schedule_save()
+
+    def _show_context_menu(self, pos: Any) -> None:
+        item = self.tree.itemAt(pos)
+        menu = QMenu(self)
+        selected_mods = [
+            i.data(0, KEY_ROLE)
+            for i in self.tree.selectedItems()
+            if i.data(0, KIND_ROLE) == KIND_MOD
+        ]
+        if selected_mods:
+            menu.addAction(
+                self.tr("Enable selected"), lambda: self.activate(selected_mods)
+            )
+            menu.addAction(
+                self.tr("Disable selected"), lambda: self.deactivate(selected_mods)
+            )
+            menu.addSeparator()
+        if item is not None and item.data(0, KIND_ROLE) == KIND_SEP:
+            sep = item
+            mods = self._mods_in(sep)
+            menu.addAction(
+                self.tr("Enable all in separator"), lambda: self.activate(mods)
+            )
+            menu.addAction(
+                self.tr("Disable all in separator"), lambda: self.deactivate(mods)
+            )
+            menu.addSeparator()
+            menu.addAction(
+                self.tr("Rename separator..."), lambda: self._rename_separator(sep)
+            )
+            menu.addAction(self.tr("Set color..."), lambda: self._color_separator(sep))
+            if sep.data(0, COLOR_ROLE):
+                menu.addAction(
+                    self.tr("Clear color"), lambda: self._clear_separator_color(sep)
+                )
+            menu.addAction(
+                self.tr("Remove separator (keep mods)"),
+                lambda: self._remove_separator(sep),
+            )
+            menu.addSeparator()
+        menu.addAction(
+            self.tr("Add separator here..."), lambda: self.add_separator(above=item)
+        )
+        menu.addSeparator()
+        menu.addAction(self.tr("Expand all"), lambda: self._set_all_expanded(True))
+        menu.addAction(self.tr("Collapse all"), lambda: self._set_all_expanded(False))
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    # Iterate all mod items (used by tests)
+    def iter_mod_uuids(self) -> list[str]:
+        result: list[str] = []
+        it = QTreeWidgetItemIterator(self.tree)
+        while it.value():
+            item = it.value()
+            if item.data(0, KIND_ROLE) == KIND_MOD:
+                result.append(item.data(0, KEY_ROLE))
+            it += 1
+        return result
