@@ -74,11 +74,8 @@ class MainWindowController(QObject):
 
     def check_dependencies(self) -> None:
         # Get the active mods list (exclude dividers)
-        active_mods = {
-            u
-            for u in self.main_window.main_content_panel.mods_panel.active_mods_list.paths
-            if not is_divider_uuid(u)
-        }
+        aml = self.main_window.main_content_panel.mods_panel.active_mods_list
+        active_mods = {u for u in aml.enabled_paths() if not is_divider_uuid(u)}
 
         deps_summary, missing_deps, dep_resolve = build_dependencies_dialog_context(
             self.metadata_controller, active_mods
@@ -124,9 +121,10 @@ class MainWindowController(QObject):
                         active_mods.add(next(iter(paths)))
 
                 # Update the active mods list with local mods
-                self.main_window.main_content_panel.mods_panel.active_mods_list.paths = list(
-                    active_mods
-                )
+                # Keep mods disabled in place in the list as well
+                aml.paths = list(active_mods) + [
+                    u for u in aml.paths if u in aml.parked_uuids
+                ]
 
             # If there are mods to download, check SteamCMD setup first
             if mods_to_download:
@@ -186,7 +184,7 @@ class MainWindowController(QObject):
         )
         current_mod_uuids = [
             u
-            for u in self.main_window.main_content_panel.mods_panel.active_mods_list.paths
+            for u in self.main_window.main_content_panel.mods_panel.active_mods_list.enabled_paths()
             if not is_divider_uuid(u)
         ]
         if (

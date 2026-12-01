@@ -1,3 +1,4 @@
+import json
 import os
 from collections.abc import Callable, Sequence
 from copy import deepcopy
@@ -142,8 +143,9 @@ class ModListItemInner(QWidget):
 
     toggle_warning_signal = Signal(str, str)
     toggle_error_signal = Signal(str, str)
-    # Compact (MO2 style) rows: the row's checkbox was unticked
+    # Compact (MO2 style) rows: the row's checkbox was unticked / ticked again
     deactivate_requested = Signal(str)
+    reactivate_requested = Signal(str)
 
     def __init__(
         self,
@@ -475,8 +477,19 @@ class ModListItemInner(QWidget):
             self.index_label.setText(str(index))
 
     def _on_compact_checkbox_toggled(self, checked: bool) -> None:
-        if not checked:
+        if checked:
+            self.reactivate_requested.emit(self.path)
+        else:
             self.deactivate_requested.emit(self.path)
+
+    def set_parked(self, parked: bool) -> None:
+        """Disabled but kept in the load order: unticked and greyed out."""
+        if not self.compact:
+            return
+        self.compact_checkbox.blockSignals(True)
+        self.compact_checkbox.setChecked(not parked)
+        self.compact_checkbox.blockSignals(False)
+        self.main_label.setStyleSheet("color: #7c7c7c;" if parked else "")
 
     def __on_error_icon_clicked(self) -> None:
         mod = self.metadata_controller.get_mod(self.path)
@@ -1341,8 +1354,9 @@ class ModListWidget(QListWidget):
     tags_changed_signal = Signal()
     update_git_mods_signal = Signal(list)
     steamdb_blacklist_signal = Signal(list)
-    # Compact rows: a row's checkbox asked for the mod to leave the load order
+    # Compact rows: a row's checkbox asked for the mod to be disabled / enabled
     deactivate_requested = Signal(str)
+    reactivate_requested = Signal(str)
 
     def __init__(
         self,
@@ -1365,6 +1379,11 @@ class ModListWidget(QListWidget):
         self.compact_widths: tuple[int, int] = (110, 48)
         # Mods that lose at least one file to another mod (shown in italics)
         self.overridden_uuids: set[str] = set()
+        # MO2 style: unticked in the load order but kept in place. They stay in
+        # self.paths (so rows and paths line up) and are left out of saving,
+        # sorting and warnings. Anchor = the enabled mod they sit below.
+        self.parked_uuids: set[str] = set()
+        self.parked_anchors: dict[str, str | None] = {}
 
         # Cache MetadataController instance
         self.metadata_controller = metadata_controller
@@ -3137,7 +3156,9 @@ class ModListWidget(QListWidget):
                 widget.set_compact_columns(*self.compact_widths)
                 widget.set_index(self.row(item))
                 widget.set_overridden(uuid in self.overridden_uuids)
+                widget.set_parked(uuid in self.parked_uuids)
                 widget.deactivate_requested.connect(self.deactivate_requested)
+                widget.reactivate_requested.connect(self.reactivate_requested)
             widget.toggle_warning_signal.connect(self.toggle_warning)
             widget.toggle_error_signal.connect(self.toggle_warning)
             item.setSizeHint(widget.sizeHint())
@@ -3162,6 +3183,49 @@ class ModListWidget(QListWidget):
             widget = self.itemWidget(self.item(row))
             if isinstance(widget, ModListItemInner):
                 widget.set_compact_columns(flags_width, index_width)
+
+    def enabled_paths(self) -> list[str]:
+        """Paths of mods that are actually enabled (not parked)."""
+        if not self.parked_uuids:
+            return list(self.paths)
+        return [p for p in self.paths if p not in self.parked_uuids]
+
+    def update_parked_anchors(self) -> bool:
+        """
+        Remember which enabled mod each parked mod sits below.
+
+        Also forgets parked mods that left this list. Returns True if
+        anything changed.
+        """
+        present = set(self.paths)
+        before = (set(self.parked_uuids), dict(self.parked_anchors))
+        self.parked_uuids &= present
+        anchors: dict[str, str | None] = {}
+        anchor: str | None = None
+        for path in self.paths:
+            if is_divider_uuid(path):
+                continue
+            if path in self.parked_uuids:
+                anchors[path] = anchor
+            else:
+                anchor = path
+        self.parked_anchors = anchors
+        return before != (set(self.parked_uuids), dict(self.parked_anchors))
+
+    def set_parked(self, uuid: str, parked: bool) -> None:
+        """Disable (or re-enable) a mod without moving it."""
+        if uuid not in self.paths or (uuid in self.parked_uuids) == parked:
+            return
+        if parked:
+            self.parked_uuids.add(uuid)
+        else:
+            self.parked_uuids.discard(uuid)
+        self.update_parked_anchors()
+        widget = self.itemWidget(self.item(self.paths.index(uuid)))
+        if isinstance(widget, ModListItemInner):
+            widget.set_parked(parked)
+        # Counts, warnings, the library and override scan all follow this
+        self.list_update_signal.emit(str(self.count()))
 
     def set_overridden_uuids(self, uuids: set[str]) -> None:
         """Update which built rows show in italics."""
@@ -3685,10 +3749,27 @@ class ModListWidget(QListWidget):
         calculate the internal list errors / warnings for the mod list
         """
         logger.info(f"Recalculating {self.list_type} list errors / warnings")
+        parked_uuids: set[str] = getattr(self, "parked_uuids", set())
 
         all_mods_metadata = self.metadata_controller.mods_metadata
 
-        mod_uuids = [u for u in self.paths if not is_divider_uuid(u)]
+        mod_uuids = [
+            u for u in self.paths if not is_divider_uuid(u) and u not in parked_uuids
+        ]
+        # Parked (disabled in place) mods get no warnings of their own
+        for uuid in parked_uuids:
+            if uuid not in self.paths:
+                continue
+            parked_item = self.item(self.paths.index(uuid))
+            if parked_item is None:
+                continue
+            parked_data = parked_item.data(Qt.ItemDataRole.UserRole)
+            parked_data["errors"] = ""
+            parked_data["warnings"] = ""
+            parked_data["mismatch"] = False
+            parked_widget = self.itemWidget(parked_item)
+            if isinstance(parked_widget, ModListItemInner):
+                parked_widget.repolish(parked_item)
         packageid_to_uuid: dict[str, str] = {}
         for uuid in mod_uuids:
             mod = all_mods_metadata.get(uuid)
@@ -4443,6 +4524,9 @@ class ModsPanel(QWidget):
     # userData; avoid index-based mappings which are fragile if ordering
     # changes or items are hidden.
 
+    # Instance file the parked (disabled in place) mods were loaded from
+    _parked_path: Path | None = None
+
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if event.type() in (QEvent.Type.Resize, QEvent.Type.Show, QEvent.Type.Hide):
             try:
@@ -4465,6 +4549,100 @@ class ModsPanel(QWidget):
         # QListWidget::item has margin-right: 12px in the themes
         right = aml.width() - viewport.right() - 1 + 12
         self._load_order_header_layout.setContentsMargins(left, 0, right, 0)
+
+    # ------------------------------------------------------------------
+    # Parked mods (disabled but kept in the load order)
+    # ------------------------------------------------------------------
+
+    def _parked_file(self) -> Path:
+        return Path(self.settings.current_instance_path) / "mo2_parked.json"
+
+    def load_parked(self) -> dict[str, str | None]:
+        """Parked mods and their anchors for the current instance (ordered)."""
+        path = self._parked_file()
+        if path == self._parked_path:
+            return dict(self.active_mods_list.parked_anchors)
+        self._parked_path = path
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            entries = data.get("parked", []) if isinstance(data, dict) else []
+            parked = {
+                str(uuid): (str(anchor) if anchor else None) for uuid, anchor in entries
+            }
+        except FileNotFoundError:
+            parked = {}
+        except Exception as e:
+            logger.warning(f"Could not read {path}: {e}")
+            parked = {}
+        self.active_mods_list.parked_anchors = parked
+        self.active_mods_list.parked_uuids = set(parked)
+        return dict(parked)
+
+    def save_parked(self) -> None:
+        aml = self.active_mods_list
+        entries = [
+            [uuid, aml.parked_anchors.get(uuid)]
+            for uuid in aml.paths
+            if uuid in aml.parked_uuids
+        ]
+        path = self._parked_file()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"parked": entries}, indent=2), encoding="utf-8")
+            self._parked_path = path
+        except Exception as e:
+            logger.warning(f"Could not save {path}: {e}")
+
+    def set_parked(self, uuid: str, parked: bool) -> None:
+        self.active_mods_list.set_parked(uuid, parked)
+        self.save_parked()
+
+    def clear_parked(self) -> None:
+        aml = self.active_mods_list
+        aml.parked_uuids = set()
+        aml.parked_anchors = {}
+        self.save_parked()
+
+    def _on_active_changed_parked(self) -> None:
+        if self.active_mods_list.update_parked_anchors():
+            self.save_parked()
+
+    def splice_parked(
+        self, active: list[str], inactive: list[str]
+    ) -> tuple[list[str], list[str]]:
+        """
+        Put parked mods back into a new load order, each below its anchor.
+
+        Used whenever RimSort rebuilds the lists (load, sort, restore): the
+        parked mods are not in ModsConfig.xml or the sort result.
+        """
+        parked = self.load_parked()
+        active_set = set(active)
+        known = self.metadata_controller.mods_metadata
+        # Enabled again outside (e.g. in-game), or uninstalled: no longer parked
+        parked = {u: a for u, a in parked.items() if u not in active_set and u in known}
+        new_active = [u for u in active if u not in parked]
+        insert_after: dict[str | None, int] = {}
+        for uuid, anchor in parked.items():
+            if anchor is None:
+                position = insert_after.get(None, 0)
+            elif anchor in insert_after:
+                position = insert_after[anchor]
+            elif anchor in new_active:
+                position = new_active.index(anchor) + 1
+            else:
+                position = len(new_active)
+            new_active.insert(position, uuid)
+            # Shift remembered positions at or after the insert
+            insert_after = {
+                k: (v + 1 if v >= position else v) for k, v in insert_after.items()
+            }
+            insert_after[anchor] = position + 1
+        new_inactive = [u for u in inactive if u not in parked]
+        aml = self.active_mods_list
+        aml.parked_uuids = set(parked)
+        aml.parked_anchors = dict(parked)
+        return new_active, new_inactive
 
     def _show_library(self) -> None:
         self.left_stack.setCurrentWidget(self.library_panel)
@@ -4700,11 +4878,13 @@ class ModsPanel(QWidget):
         self.library_panel.rescan_overrides_requested.connect(
             self.override_highlighter.clear_cache
         )
-        aml.deactivate_requested.connect(
-            lambda uuid: QTimer.singleShot(
-                0, lambda: self.library_panel.deactivate([uuid])
-            )
+        # Unticking a load order row disables the mod in place (MO2 style)
+        aml.deactivate_requested.connect(lambda uuid: self.set_parked(uuid, True))
+        aml.reactivate_requested.connect(lambda uuid: self.set_parked(uuid, False))
+        self.library_panel.unpark_requested.connect(
+            lambda uuid: self.set_parked(uuid, False)
         )
+        aml.list_update_signal.connect(lambda *_: self._on_active_changed_parked())
 
         # Connect signals and slots
         self.connect_signals()
@@ -5858,6 +6038,11 @@ class ModsPanel(QWidget):
         for idx in range(len(uuids)):
             if is_divider_uuid(uuids[idx]):
                 continue
+            if (
+                list_type == "Active"
+                and uuids[idx] in self.active_mods_list.parked_uuids
+            ):
+                continue
             item = (
                 self.active_mods_list.item(idx)
                 if list_type == "Active"
@@ -6060,7 +6245,7 @@ class ModsPanel(QWidget):
             return
 
         active_uuids = [
-            u for u in self.active_mods_list.paths if not is_divider_uuid(u)
+            u for u in self.active_mods_list.enabled_paths() if not is_divider_uuid(u)
         ]
         all_local_metadata = self.metadata_controller.mods_metadata
 

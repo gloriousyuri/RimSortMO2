@@ -7,7 +7,7 @@ on:
 permissions: {}
 
 env:
-  MO2_VERSION: "0.4.3"
+  MO2_VERSION: "0.5.0"
 
 jobs:
   build-windows:

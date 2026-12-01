@@ -290,6 +290,8 @@ class LibraryPanel(QWidget):
     refresh_requested = Signal()
     # "All mods > Rescan overrides"
     rescan_overrides_requested = Signal()
+    # Ticked in the library while disabled in place in the load order
+    unpark_requested = Signal(str)
 
     def __init__(
         self,
@@ -482,8 +484,12 @@ class LibraryPanel(QWidget):
         if added:
             self._schedule_save()
 
+    def _parked(self) -> set[str]:
+        return set(getattr(self.active_list, "parked_uuids", set()))
+
     def _update_checks(self) -> None:
-        active = set(self._real_uuids(self.active_list.paths))
+        # Mods disabled in place in the load order show unticked here
+        active = set(self._real_uuids(self.active_list.paths)) - self._parked()
         self._updating = True
         try:
             for uuid, item in self._mod_items.items():
@@ -640,7 +646,12 @@ class LibraryPanel(QWidget):
         """Move mods from the Inactive list to the end of the Active list."""
         aml, iml = self.active_list, self.inactive_list
         moved = False
+        parked = self._parked()
         for uuid in uuids:
+            if uuid in parked:
+                # Disabled in place: enable it where it already sits
+                self.unpark_requested.emit(uuid)
+                continue
             if uuid not in iml.paths:
                 continue
             idx = iml.paths.index(uuid)
@@ -660,6 +671,9 @@ class LibraryPanel(QWidget):
         for uuid in uuids:
             if uuid not in aml.paths:
                 continue
+            # Unticking in the library removes the mod from the load order
+            # completely, also when it was only disabled in place
+            getattr(aml, "parked_uuids", set()).discard(uuid)
             idx = aml.paths.index(uuid)
             item = aml.item(idx)
             aml.paths.remove(uuid)

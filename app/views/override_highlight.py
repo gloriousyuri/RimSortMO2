@@ -420,8 +420,11 @@ class OverrideHighlighter(QObject):
         """Scan (changed) active mods on a worker thread, then compare."""
         if not self._cache_loaded:
             self._load_cache()
+        parked: set[str] = getattr(self.active_list, "parked_uuids", set())
         order = [
-            p for p in getattr(self.active_list, "paths", []) if not is_divider_uuid(p)
+            p
+            for p in getattr(self.active_list, "paths", [])
+            if not is_divider_uuid(p) and p not in parked
         ]
         jobs: list[tuple[str, Path]] = []
         active_ids: set[str] = set()

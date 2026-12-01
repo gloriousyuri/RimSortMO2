@@ -676,6 +676,12 @@ class MainContent(QObject):
             overlay.show_message(self.tr("Updating mod lists..."))
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
+            # MO2 style: mods disabled in place go back to their spot
+            splice = getattr(self.mods_panel, "splice_parked", None)
+            if splice is not None:
+                active_mods_uuids, inactive_mods_uuids = splice(
+                    list(active_mods_uuids), list(inactive_mods_uuids)
+                )
             self._insert_data_into_lists_inner(active_mods_uuids, inactive_mods_uuids)
         finally:
             QApplication.restoreOverrideCursor()
@@ -1075,6 +1081,10 @@ class MainContent(QObject):
         Method to clear all the non-base, non-DLC mods from the active
         list widget and put them all into the inactive list widget.
         """
+        # Clear also forgets mods disabled in place
+        clear_parked = getattr(self.mods_panel, "clear_parked", None)
+        if clear_parked is not None:
+            clear_parked()
         self.mods_panel.reset_all_filters_and_search("Active")
         self.mods_panel.reset_all_filters_and_search("Inactive")
         # Metadata to insert
@@ -1142,7 +1152,9 @@ class MainContent(QObject):
 
         # Get active mods (exclude dividers)
         active_mods = {
-            u for u in self.mods_panel.active_mods_list.paths if not is_divider_uuid(u)
+            u
+            for u in self.mods_panel.active_mods_list.enabled_paths()
+            if not is_divider_uuid(u)
         }
 
         # Compile metadata for active mods so newly-added ones have dependency info
@@ -1361,7 +1373,7 @@ class MainContent(QObject):
             )
             logger.info("Got new mods according to appended XML")
 
-            current_active = list(self.mods_panel.active_mods_list.paths)
+            current_active = self.mods_panel.active_mods_list.enabled_paths()
             current_inactive = list(self.mods_panel.inactive_mods_list.paths)
 
             active_set = {u for u in current_active if not is_divider_uuid(u)}
@@ -1404,7 +1416,7 @@ class MainContent(QObject):
         logger.info(f"Selected path: {file_path}")
         if file_path:
             data = self._import_export_service.collect_active_mods(
-                self.mods_panel.active_mods_list.paths, self.duplicate_mods
+                self.mods_panel.active_mods_list.enabled_paths(), self.duplicate_mods
             )
             try:
                 self._import_export_service.export_to_xml(data.active_mods, file_path)
@@ -1640,7 +1652,7 @@ class MainContent(QObject):
         """
         logger.info("Generating report to export mod list to clipboard")
         data = self._import_export_service.collect_active_mods(
-            self.mods_panel.active_mods_list.paths, self.duplicate_mods
+            self.mods_panel.active_mods_list.enabled_paths(), self.duplicate_mods
         )
         report = self._import_export_service.build_clipboard_report(
             data.active_mods, data.packageid_to_uuid
@@ -1660,7 +1672,7 @@ class MainContent(QObject):
         """
 
         data = self._import_export_service.collect_active_mods(
-            self.mods_panel.active_mods_list.paths, self.duplicate_mods
+            self.mods_panel.active_mods_list.enabled_paths(), self.duplicate_mods
         )
         data.pfid_to_preview_url = self._import_export_service.fetch_steam_preview_urls(
             data.pfids
@@ -1976,7 +1988,7 @@ class MainContent(QObject):
             if not self._confirm_official_content_save():
                 return False
             data = self._import_export_service.collect_active_mods(
-                self.mods_panel.active_mods_list.paths, self.duplicate_mods
+                self.mods_panel.active_mods_list.enabled_paths(), self.duplicate_mods
             )
             active_mods_uuids, inactive_mods_uuids, _, _ = (
                 self.metadata_controller.get_mods_from_list(mod_list=data.active_mods)
@@ -2095,7 +2107,7 @@ class MainContent(QObject):
     ) -> tuple[bool, int] | None:
         logger.info("Optimizing textures with todds...")
         todds_runner = self._create_todds_runner(block_until_complete)
-        active_uuids = list(self.mods_panel.active_mods_list.paths)
+        active_uuids = self.mods_panel.active_mods_list.enabled_paths()
 
         started = self.todds_controller.optimize_textures(
             runner=todds_runner,
@@ -2140,7 +2152,7 @@ class MainContent(QObject):
 
         logger.info("Deleting .dds textures with todds...")
         todds_runner = self._create_todds_runner(is_pre_launch=False)
-        active_uuids = list(self.mods_panel.active_mods_list.paths)
+        active_uuids = self.mods_panel.active_mods_list.enabled_paths()
 
         started = self.todds_controller.delete_dds_textures(
             runner=todds_runner,
@@ -3337,7 +3349,9 @@ class MainContent(QObject):
 
         # Check for unsaved mod list changes and prompt user
         current_mod_uuids = [
-            u for u in self.mods_panel.active_mods_list.paths if not is_divider_uuid(u)
+            u
+            for u in self.mods_panel.active_mods_list.enabled_paths()
+            if not is_divider_uuid(u)
         ]
         if current_mod_uuids != self.active_mods_uuids_last_save:
             answer = dialogue.show_dialogue_conditional(

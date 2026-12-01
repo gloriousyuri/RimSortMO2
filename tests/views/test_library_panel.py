@@ -157,3 +157,37 @@ def test_separator_layout_persists(qtbot: Any, tmp_path: Path) -> None:
     # A fresh panel restores the same layout
     panel2 = _make_panel(qtbot, tmp_path)
     assert panel2.library_panel.layout_entries()[-1]["mods"] == ["/mods/c"]
+
+
+def test_parked_mod_stays_in_place_and_is_not_enabled(
+    qtbot: Any, tmp_path: Path
+) -> None:
+    panel = _make_panel(qtbot, tmp_path)
+    lib = panel.library_panel
+    aml = panel.active_mods_list
+    lib.activate(["/mods/a"])
+    _settle(panel)
+    lib.activate(["/mods/b"])
+    _settle(panel)
+    lib.activate(["/mods/c"])
+    _settle(panel)
+
+    panel.set_parked("/mods/b", True)
+    _settle(panel)
+    assert aml.paths == ["/mods/a", "/mods/b", "/mods/c"]
+    assert aml.enabled_paths() == ["/mods/a", "/mods/c"]
+    assert aml.parked_anchors == {"/mods/b": "/mods/a"}
+    assert lib._mod_items["/mods/b"].checkState(0) == Qt.CheckState.Unchecked
+
+    # A rebuilt load order (e.g. after sorting) gets the parked mod back below
+    # its anchor, and it is removed from the inactive list
+    active, inactive = panel.splice_parked(["/mods/c", "/mods/a"], ["/mods/b"])
+    assert active == ["/mods/c", "/mods/a", "/mods/b"]
+    assert inactive == []
+
+    # Ticking it in the library enables it where it is
+    panel.set_parked("/mods/b", True)
+    lib.activate(["/mods/b"])
+    _settle(panel)
+    assert "/mods/b" not in aml.parked_uuids
+    assert aml.enabled_paths() == aml.paths
