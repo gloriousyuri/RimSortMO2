@@ -1,0 +1,17 @@
+name: Build MO2 fork
+on:
+  push:
+    branches: [mo2-library]
+
+permissions: {}
+
+jobs:
+  build:
+    permissions:
+      id-token: write
+      contents: read
+      attestations: write
+      packages: write
+    uses: ./.github/workflows/build.yml
+    with:
+      attest: false
