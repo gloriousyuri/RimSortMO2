@@ -7,6 +7,7 @@ from difflib import SequenceMatcher
 from functools import partial
 from pathlib import Path
 from shutil import copy2, copytree
+from time import perf_counter
 from traceback import format_exc
 from typing import Any, cast
 
@@ -3749,6 +3750,7 @@ class ModListWidget(QListWidget):
         calculate the internal list errors / warnings for the mod list
         """
         logger.info(f"Recalculating {self.list_type} list errors / warnings")
+        recalc_started = perf_counter()
         parked_uuids: set[str] = getattr(self, "parked_uuids", set())
 
         all_mods_metadata = self.metadata_controller.mods_metadata
@@ -4082,6 +4084,9 @@ class ModListWidget(QListWidget):
             current_item_data["errors"] = current_item_data["errors"].strip()
             current_item.setData(Qt.ItemDataRole.UserRole, current_item_data)
         logger.info(f"Finished recalculating {self.list_type} list errors and warnings")
+        logger.info(
+            f"{self.list_type} list warnings took {perf_counter() - recalc_started:.2f}s"
+        )
         return total_error_text, total_warning_text, num_errors, num_warnings
 
     def _build_startup_impact_tooltip(

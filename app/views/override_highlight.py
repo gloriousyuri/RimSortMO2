@@ -13,6 +13,7 @@ scan of a big mod list takes a while and later launches are quick.
 import json
 import os
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -58,6 +59,7 @@ from app.services.override_scanner import (
     load_folders,
 )
 from app.utils.app_info import AppInfo
+from app.utils.event_bus import EventBus
 
 WIN_COLOR = QColor(60, 170, 80, 110)
 LOSE_COLOR = QColor(200, 60, 60, 120)
@@ -194,6 +196,10 @@ class OverrideHighlighter(QObject):
         self._signatures: dict[str, list[Any]] = {}
         self._generation = 0
         self._cache_loaded = False
+        # Folders whose cached asset list was confirmed this session; they are
+        # not re-checked on every tick (only after a refresh or a rescan)
+        self._confirmed_folders: set[str] = set()
+        EventBus().refresh_started.connect(self._confirmed_folders.clear)
 
         self.tree.setItemDelegate(
             TintDelegate(self.tree, self._tree_uuid, self._color, self._tooltip)
@@ -206,7 +212,7 @@ class OverrideHighlighter(QObject):
 
         self._scan_timer = QTimer(self)
         self._scan_timer.setSingleShot(True)
-        self._scan_timer.setInterval(800)
+        self._scan_timer.setInterval(1500)
         self._scan_timer.timeout.connect(self.start_scan)
         self._scan_finished.connect(self._on_scan_finished)
         self.active_list.list_update_signal.connect(  # type: ignore[attr-defined]
@@ -408,6 +414,7 @@ class OverrideHighlighter(QObject):
 
     def clear_cache(self) -> None:
         """Forget all scanned asset lists and scan again."""
+        self._confirmed_folders.clear()
         self._assets.clear()
         self._signatures.clear()
         try:
@@ -444,6 +451,7 @@ class OverrideHighlighter(QObject):
         generation = self._generation
         known_assets = dict(self._assets)
         known_sigs = dict(self._signatures)
+        confirmed = set(self._confirmed_folders)
 
         def work() -> None:
             # Asset lists are cached per load folder: which folders a mod
@@ -461,6 +469,10 @@ class OverrideHighlighter(QObject):
                     folders = []
                 for folder in folders:
                     key = str(folder)
+                    if key in confirmed and key in known_assets:
+                        combined.update(known_assets[key])
+                        continue
+                    confirmed.add(key)
                     sig = _folder_signature(folder)
                     if known_sigs.get(key) == sig and key in known_assets:
                         combined.update(known_assets[key])
@@ -474,18 +486,26 @@ class OverrideHighlighter(QObject):
                     new_assets[key] = found
                     new_sigs[key] = sig
                 assets[uuid] = frozenset(combined)
+            started = time.perf_counter()
             overrides = compute_overrides([u for u, _ in jobs], assets)
+            logger.debug(
+                f"Override compare of {len(jobs)} mods took "
+                f"{time.perf_counter() - started:.2f}s"
+            )
             if new_assets:
                 # Written here, off the UI thread: the file can be several MB
                 merged_assets = {**known_assets, **new_assets}
                 merged_sigs = {**known_sigs, **new_sigs}
                 self._write_cache(merged_assets, merged_sigs)
-            self._scan_finished.emit(generation, overrides, (new_assets, new_sigs))
+            self._scan_finished.emit(
+                generation, overrides, (new_assets, new_sigs, confirmed)
+            )
 
         threading.Thread(target=work, name="override-scan", daemon=True).start()
 
     def _on_scan_finished(self, generation: int, overrides: Any, cache: Any) -> None:
-        new_assets, new_sigs = cache
+        new_assets, new_sigs, confirmed = cache
+        self._confirmed_folders.update(confirmed)
         self._assets.update(new_assets)
         self._signatures.update(new_sigs)
         if generation != self._generation:
