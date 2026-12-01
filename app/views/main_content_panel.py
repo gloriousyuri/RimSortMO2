@@ -671,15 +671,16 @@ class MainContent(QObject):
     ) -> None:
         """Rebuild both lists, showing that work is in progress meanwhile."""
         # Rebuilding the lists blocks the window, so say so before it starts
-        if self.loading_overlay is not None:
-            self.loading_overlay.show_message(self.tr("Updating mod lists..."))
+        overlay = getattr(self, "loading_overlay", None)
+        if overlay is not None:
+            overlay.show_message(self.tr("Updating mod lists..."))
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             self._insert_data_into_lists_inner(active_mods_uuids, inactive_mods_uuids)
         finally:
             QApplication.restoreOverrideCursor()
-            if self.loading_overlay is not None:
-                self.loading_overlay.close_overlay()
+            if overlay is not None:
+                overlay.close_overlay()
 
     def _insert_data_into_lists_inner(
         self, active_mods_uuids: list[str], inactive_mods_uuids: list[str]
@@ -945,7 +946,7 @@ class MainContent(QObject):
             target=target,
         )
         # MO2 layout: show it over the mod panes, the info tab is usually hidden
-        overlay = self.loading_overlay
+        overlay = getattr(self, "loading_overlay", None)
         host_layout = (
             overlay.content if overlay is not None else self.mod_info_panel.panel
         )
