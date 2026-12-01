@@ -191,3 +191,15 @@ def test_parked_mod_stays_in_place_and_is_not_enabled(
     _settle(panel)
     assert "/mods/b" not in aml.parked_uuids
     assert aml.enabled_paths() == aml.paths
+
+
+def test_library_rows_pick_up_new_versions(qtbot: Any, tmp_path: Path) -> None:
+    panel = _make_panel(qtbot, tmp_path)
+    lib = panel.library_panel
+    mod = panel.metadata_controller.mods_metadata["/mods/a"]
+    mod.mod_version = "0.6.5"
+    lib._sync_mods()
+    assert lib._mod_items["/mods/a"].text(2) == "0.6.5"
+    mod.mod_version = "0.6.6"
+    lib._sync_mods()
+    assert lib._mod_items["/mods/a"].text(2) == "0.6.6"

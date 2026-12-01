@@ -475,10 +475,8 @@ class LibraryPanel(QWidget):
                     self._make_mod_item(uuid, parent=root)
                     added = True
                 else:
-                    item = self._mod_items[uuid]
-                    name = self._mod_name(uuid)
-                    if item.text(0) != name:
-                        item.setText(0, name)
+                    # Versions and icons change when a mod updates
+                    self._fill_mod_item(self._mod_items[uuid], uuid)
         finally:
             self._updating = False
         if added:
@@ -506,18 +504,21 @@ class LibraryPanel(QWidget):
             )
         )
 
-    def _make_mod_item(self, uuid: str, parent: QTreeWidgetItem) -> QTreeWidgetItem:
-        item = QTreeWidgetItem()
-        item.setData(0, KIND_ROLE, KIND_MOD)
-        item.setData(0, KEY_ROLE, uuid)
-        item.setText(0, self._mod_name(uuid))
+    def _fill_mod_item(self, item: QTreeWidgetItem, uuid: str) -> None:
+        """Name, tooltip, flags and version from the current metadata."""
         mod = self.metadata_controller.get_mod(uuid)
+        name = self._mod_name(uuid)
+        if item.text(0) != name:
+            item.setText(0, name)
         package_id = str(mod.package_id) if isinstance(mod, AboutXmlMod) else ""
         item.setToolTip(0, f"{package_id}\n{uuid}" if package_id else uuid)
         if mod is not None:
             source = _SOURCE_ICONS.get(mod.mod_type, "local_icon.png")
             kind = "csharp.png" if getattr(mod, "c_sharp_mod", False) else "xml.png"
-            item.setIcon(COL_FLAGS, flags_icon(source, kind))
+            flags_key = (source, kind)
+            if item.data(COL_FLAGS, KEY_ROLE) != f"{source}|{kind}":
+                item.setData(COL_FLAGS, KEY_ROLE, f"{source}|{kind}")
+                item.setIcon(COL_FLAGS, flags_icon(*flags_key))
             item.setToolTip(
                 COL_FLAGS,
                 self.tr("{source}, {kind}").format(
@@ -525,9 +526,20 @@ class LibraryPanel(QWidget):
                     kind="C#" if kind == "csharp.png" else "XML",
                 ),
             )
-        if isinstance(mod, AboutXmlMod) and mod.mod_version:
-            item.setText(COL_VERSION, mod.mod_version)
+        version = (
+            str(mod.mod_version)
+            if isinstance(mod, AboutXmlMod) and mod.mod_version
+            else ""
+        )
+        if item.text(COL_VERSION) != version:
+            item.setText(COL_VERSION, version)
             item.setForeground(COL_VERSION, QBrush(QColor("#6fbf4a")))
+
+    def _make_mod_item(self, uuid: str, parent: QTreeWidgetItem) -> QTreeWidgetItem:
+        item = QTreeWidgetItem()
+        item.setData(0, KIND_ROLE, KIND_MOD)
+        item.setData(0, KEY_ROLE, uuid)
+        self._fill_mod_item(item, uuid)
         item.setFlags(
             Qt.ItemFlag.ItemIsEnabled
             | Qt.ItemFlag.ItemIsSelectable
