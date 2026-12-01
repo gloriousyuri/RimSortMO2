@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.utils.app_info import AppInfo
+from app.views.loading_overlay import LoadingOverlay
 
 if TYPE_CHECKING:
     from app.models.settings import Settings
@@ -274,6 +275,9 @@ def apply_mo2_layout(window: MainWindow) -> None:
     splitter.setStretchFactor(splitter.indexOf(mods_panel.left_stack), 3)
     splitter.setStretchFactor(splitter.indexOf(right_tabs), 2)
     _restore_splitter(splitter)
+
+    # 5. Loading animations show over both panes (Mod info is usually hidden)
+    content.loading_overlay = LoadingOverlay(content.main_layout_frame)
 
 
 def _restore_splitter(splitter: QSplitter) -> None:

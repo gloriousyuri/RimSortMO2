@@ -101,6 +101,7 @@ from app.utils.zip_extractor import (
     get_zip_contents,
 )
 from app.views import dialogue
+from app.views.loading_overlay import LoadingOverlay
 from app.views.mod_info_panel import ModInfoPanel
 from app.views.mods_panel import (
     ModListWidget,
@@ -206,6 +207,8 @@ class MainContent(QObject):
         self.main_layout = QHBoxLayout()
         self.main_layout.setContentsMargins(5, 5, 5, 5)
         self.main_layout.setSpacing(5)
+        # Set by the MO2 layout: shows loading animations over the mod panes
+        self.loading_overlay: LoadingOverlay | None = None
         self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.main_splitter.setChildrenCollapsible(False)
         self.main_layout_frame = QFrame()
@@ -666,6 +669,21 @@ class MainContent(QObject):
     def _insert_data_into_lists(
         self, active_mods_uuids: list[str], inactive_mods_uuids: list[str]
     ) -> None:
+        """Rebuild both lists, showing that work is in progress meanwhile."""
+        # Rebuilding the lists blocks the window, so say so before it starts
+        if self.loading_overlay is not None:
+            self.loading_overlay.show_message(self.tr("Updating mod lists..."))
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            self._insert_data_into_lists_inner(active_mods_uuids, inactive_mods_uuids)
+        finally:
+            QApplication.restoreOverrideCursor()
+            if self.loading_overlay is not None:
+                self.loading_overlay.close_overlay()
+
+    def _insert_data_into_lists_inner(
+        self, active_mods_uuids: list[str], inactive_mods_uuids: list[str]
+    ) -> None:
         """
         Insert active mods and inactive mods into respective mod list widgets.
 
@@ -926,7 +944,12 @@ class MainContent(QObject):
             gif_path=gif_path,
             target=target,
         )
-        self.mod_info_panel.panel.addWidget(loading_animation)
+        # MO2 layout: show it over the mod panes, the info tab is usually hidden
+        overlay = self.loading_overlay
+        host_layout = (
+            overlay.content if overlay is not None else self.mod_info_panel.panel
+        )
+        host_layout.addWidget(loading_animation)
         # If any text message specified, pass it to the info panel as well
         loading_animation_text_label = None
         if text:
@@ -934,13 +957,19 @@ class MainContent(QObject):
             loading_animation_text_label.setWordWrap(True)
             loading_animation_text_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             loading_animation_text_label.setObjectName("loadingAnimationString")
-            self.mod_info_panel.panel.addWidget(loading_animation_text_label)
+            host_layout.addWidget(loading_animation_text_label)
+        if overlay is not None:
+            overlay.open()
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         loop = QEventLoop()
         loading_animation.finished.connect(loop.quit)
         # Store ref so closeEvent can break out of this loop
         self._active_loading_loop = loop
         self._loading_aborted = False
         loop.exec_()
+        QApplication.restoreOverrideCursor()
+        if overlay is not None:
+            overlay.close_overlay()
         self._active_loading_loop = None
         # If the loop was quit externally (e.g. window close), skip UI cleanup
         if self._loading_aborted or not loading_animation.animation_finished:
@@ -950,9 +979,9 @@ class MainContent(QObject):
         exception = loading_animation.exception
         # Remove text label if it was passed
         if text and loading_animation_text_label is not None:
-            self.mod_info_panel.panel.removeWidget(loading_animation_text_label)
+            host_layout.removeWidget(loading_animation_text_label)
             loading_animation_text_label.close()
-        self.mod_info_panel.panel.removeWidget(loading_animation)
+        host_layout.removeWidget(loading_animation)
         loading_animation.deleteLater()
         # Enable widgets again after loading
         self.disable_enable_widgets_signal.emit(True)

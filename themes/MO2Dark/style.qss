@@ -1359,3 +1359,8 @@ QTabBar#mo2ViewTabs::tab:selected, QTabWidget#mo2RightTabs QTabBar::tab:selected
 QLabel#ListItemIndexLabel {
     color: #999999;
 }
+QFrame#mo2LoadingBox {
+    background-color: #2f2f2f;
+    border: 1px solid #555555;
+    border-radius: 4px;
+}
