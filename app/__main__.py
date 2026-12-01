@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Compilation mode
 # nuitka-project: --assume-yes-for-downloads
-# nuitka-project: --output-filename=RimSort
+# nuitka-project: --output-filename=RimSortMO2
 # nuitka-project: --output-dir={MAIN_DIRECTORY}/../build/
 # nuitka-project: --windows-console-mode=attach
 # nuitka-project: --noinclude-default-mode=error
@@ -98,6 +98,10 @@ if "--dev" in sys.argv:
     os.environ["RIMSORT_DEV"] = "1"
 
 # Process --disable-updater flag if present (before any other initialization)
+# RimSort MO2 fork: the built-in updater would replace this build with
+# official RimSort, so it is always off.
+os.environ["RIMSORT_DISABLE_UPDATER"] = "1"
+
 if "--disable-updater" in sys.argv:
     os.environ["RIMSORT_DISABLE_UPDATER"] = "1"
     # Remove all instances of the flag

@@ -133,10 +133,10 @@ QListWidget::item {
 
 /* Styling for a selected mod item */
 QListWidget::item:selected:!active {
-    background: #3c3c3c;
+    background: #34506e;
 }
 QListWidget::item:selected:active {
-    background: #5e5e5e;
+    background: #3d6ea5;
 }
 QListWidget::item:hover {
     background: #2f2f2f;
@@ -413,7 +413,7 @@ QTableView::item:disabled {
     color: #999999;
 }
 QTableView::item:selected {
-    background-color: #5e5e5e;
+    background-color: #3d6ea5;
 }
 /* Styling for table corner button */
 QTableView QTableCornerButton::section {
@@ -1291,10 +1291,10 @@ QTreeWidget#ModLibrary::item {
     padding: 1px 0px;
 }
 QTreeWidget#ModLibrary::item:selected:!active {
-    background: #3c3c3c;
+    background: #34506e;
 }
 QTreeWidget#ModLibrary::item:selected:active {
-    background: #5e5e5e;
+    background: #3d6ea5;
 }
 QTreeWidget#ModLibrary::item:hover {
     background: #2f2f2f;

@@ -353,6 +353,9 @@ class MainContent(QObject):
         self.mods_panel.inactive_mods_list.refresh_signal.connect(
             lambda: self._do_refresh(apply_filter=True)
         )
+        self.mods_panel.library_panel.refresh_requested.connect(
+            lambda: self._do_refresh(apply_filter=True)
+        )
 
         EventBus().use_this_instead_clicked.connect(self._use_this_instead_clicked)
         EventBus().do_threaded_loading_animation.connect(
@@ -681,7 +684,9 @@ class MainContent(QObject):
             list_type="active", uuids=active_mods_uuids
         )
         # Restore dividers into the active list
-        if saved_dividers:
+        # The MO2 style load order has no dividers (separators live in the
+        # library); saved ones are left untouched in settings
+        if saved_dividers and not self.mods_panel.active_mods_list.compact_rows:
             self.mods_panel.active_mods_list.restore_dividers(saved_dividers)
         # Use current UI state from the combobox and button for inactive mods.
         sort_key = ModsPanelSortKey[self.mods_panel.inactive_mods_sort_key]
@@ -1084,8 +1089,9 @@ class MainContent(QObject):
             if uuid not in active_mods_uuids
         )
         # Clear dividers on list clear
-        self.settings.active_mods_dividers = []
-        self.settings.save()
+        if not self.mods_panel.active_mods_list.compact_rows:
+            self.settings.active_mods_dividers = []
+            self.settings.save()
         # Disable widgets while inserting
         self.disable_enable_widgets_signal.emit(False)
         # Insert data into lists
@@ -1211,13 +1217,14 @@ class MainContent(QObject):
             )
             # Move all dividers to the bottom after sort so the user
             # can reposition them.  Reset collapsed state so they are visible.
-            saved_dividers = self.mods_panel.active_mods_list.get_dividers_data()
-            bottom = len(new_order)
-            for i, div in enumerate(saved_dividers):
-                div["index"] = bottom + i
-                div["collapsed"] = False
-            self.settings.active_mods_dividers = saved_dividers
-            self.settings.save()
+            if not self.mods_panel.active_mods_list.compact_rows:
+                saved_dividers = self.mods_panel.active_mods_list.get_dividers_data()
+                bottom = len(new_order)
+                for i, div in enumerate(saved_dividers):
+                    div["index"] = bottom + i
+                    div["collapsed"] = False
+                self.settings.active_mods_dividers = saved_dividers
+                self.settings.save()
             # Disable widgets while inserting
             self.disable_enable_widgets_signal.emit(False)
             # Insert data into lists

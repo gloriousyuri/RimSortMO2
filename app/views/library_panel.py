@@ -10,12 +10,22 @@ the load order.
 """
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QDropEvent, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtGui import (
+    QAction,
+    QBrush,
+    QColor,
+    QDropEvent,
+    QFont,
+    QIcon,
+    QPainter,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QColorDialog,
@@ -274,6 +284,10 @@ class LibraryPanel(QWidget):
 
     # Emitted when the user asks to see the classic inactive list instead
     show_inactive_list_signal = Signal()
+    # "All mods > Refresh" in the right-click menu
+    refresh_requested = Signal()
+    # "All mods > Rescan overrides"
+    rescan_overrides_requested = Signal()
 
     def __init__(
         self,
@@ -320,6 +334,9 @@ class LibraryPanel(QWidget):
 
         self.tree = LibraryTree()
         layout.addWidget(self.tree)
+        self.status_label = QLabel()
+        self.status_label.setObjectName("mo2LibraryStatus")
+        layout.addWidget(self.status_label)
         self.setLayout(layout)
 
         # Debounced refresh from the two mod lists
@@ -836,25 +853,88 @@ class LibraryPanel(QWidget):
                 top.setExpanded(expanded)
         self._schedule_save()
 
-    def _show_context_menu(self, pos: Any) -> None:
-        item = self.tree.itemAt(pos)
-        menu = QMenu(self)
-        selected_mods = [
+    def set_status(self, text: str) -> None:
+        self.status_label.setText(text)
+
+    def _visible_mod_uuids(self) -> list[str]:
+        """Mods not hidden by the search box."""
+        result: list[str] = []
+        for uuid, item in self._mod_items.items():
+            parent = item.parent()
+            if item.isHidden() or (parent is not None and parent.isHidden()):
+                continue
+            result.append(uuid)
+        return result
+
+    def _add_all_mods_menu(
+        self, menu: QMenu, item: QTreeWidgetItem | None
+    ) -> dict[QAction, Callable[[], None]]:
+        """MO2's "All mods" submenu plus the selection actions."""
+        callbacks: dict[QAction, Callable[[], None]] = {}
+
+        def add(target: QMenu, text: str, callback: Callable[[], None]) -> None:
+            action = target.addAction(text)
+            callbacks[action] = callback
+
+        all_menu = menu.addMenu(self.tr("All mods"))
+        add(
+            all_menu,
+            self.tr("Create separator..."),
+            lambda: self.add_separator(above=item),
+        )
+        all_menu.addSeparator()
+        add(
+            all_menu,
+            self.tr("Enable all visible"),
+            lambda: self.activate(self._visible_mod_uuids()),
+        )
+        add(
+            all_menu,
+            self.tr("Disable all visible"),
+            lambda: self.deactivate(self._visible_mod_uuids()),
+        )
+        all_menu.addSeparator()
+        add(all_menu, self.tr("Expand all"), lambda: self._set_all_expanded(True))
+        add(all_menu, self.tr("Collapse all"), lambda: self._set_all_expanded(False))
+        all_menu.addSeparator()
+        add(all_menu, self.tr("Refresh"), self.refresh_requested.emit)
+        add(
+            all_menu,
+            self.tr("Rescan overrides"),
+            self.rescan_overrides_requested.emit,
+        )
+        selected_mods = self._selected_mod_uuids()
+        if selected_mods:
+            add(menu, self.tr("Enable selected"), lambda: self.activate(selected_mods))
+            add(
+                menu,
+                self.tr("Disable selected"),
+                lambda: self.deactivate(selected_mods),
+            )
+        return callbacks
+
+    def _selected_mod_uuids(self) -> list[str]:
+        return [
             i.data(0, KEY_ROLE)
             for i in self.tree.selectedItems()
             if i.data(0, KIND_ROLE) == KIND_MOD
         ]
-        if selected_mods:
-            menu.addAction(
-                self.tr("Enable selected"), lambda: self.activate(selected_mods)
-            )
-            menu.addAction(
-                self.tr("Disable selected"), lambda: self.deactivate(selected_mods)
-            )
-            menu.addSeparator()
+
+    def _show_context_menu(self, pos: Any) -> None:
+        item = self.tree.itemAt(pos)
+        global_pos = self.tree.viewport().mapToGlobal(pos)
+        if (
+            item is not None
+            and item.data(0, KIND_ROLE) == KIND_MOD
+            and self._show_mod_menu(item, global_pos)
+        ):
+            return
+        menu = QMenu(self)
+        callbacks = self._add_all_mods_menu(menu, item)
         if item is not None and item.data(0, KIND_ROLE) == KIND_SEP:
             sep = item
             mods = self._mods_in(sep)
+            menu.addSeparator()
             menu.addAction(
                 self.tr("Enable all in separator"), lambda: self.activate(mods)
             )
@@ -874,14 +954,44 @@ class LibraryPanel(QWidget):
                 self.tr("Remove separator (keep mods)"),
                 lambda: self._remove_separator(sep),
             )
-            menu.addSeparator()
-        menu.addAction(
-            self.tr("Add separator here..."), lambda: self.add_separator(above=item)
+        action = menu.exec(global_pos)
+        if action in callbacks:
+            callbacks[action]()
+
+    def _show_mod_menu(self, item: QTreeWidgetItem, global_pos: Any) -> bool:
+        """
+        Show RimSort's own mod menu for the clicked mod(s), with the library
+        actions on top. The mods are selected in their real list (Active or
+        Inactive) first, because RimSort's menu acts on that selection.
+        """
+        uuid = item.data(0, KEY_ROLE)
+        lst = (
+            self.active_list
+            if uuid in self.active_list.paths
+            else self.inactive_list
+            if uuid in self.inactive_list.paths
+            else None
         )
-        menu.addSeparator()
-        menu.addAction(self.tr("Expand all"), lambda: self._set_all_expanded(True))
-        menu.addAction(self.tr("Collapse all"), lambda: self._set_all_expanded(False))
-        menu.exec(self.tree.viewport().mapToGlobal(pos))
+        if lst is None:
+            return False
+        if not item.isSelected():
+            self.tree.setCurrentItem(item)
+        uuids = [u for u in self._selected_mod_uuids() if u in lst.paths] or [uuid]
+        self._syncing_selection = True
+        try:
+            real_item = lst.item(lst.paths.index(uuid))
+            lst.setCurrentItem(real_item)
+            lst.clearSelection()
+            for u in uuids:
+                lst.item(lst.paths.index(u)).setSelected(True)
+        finally:
+            self._syncing_selection = False
+        lst.show_mod_context_menu(
+            real_item,
+            lst.mapFromGlobal(global_pos),
+            prepend=lambda menu: self._add_all_mods_menu(menu, item),
+        )
+        return True
 
     # Iterate all mod items (used by tests)
     def iter_mod_uuids(self) -> list[str]:
