@@ -200,6 +200,9 @@ class OverrideHighlighter(QObject):
         # not re-checked on every tick (only after a refresh or a rescan)
         self._confirmed_folders: set[str] = set()
         EventBus().refresh_started.connect(self._confirmed_folders.clear)
+        updated = getattr(metadata_controller, "mod_metadata_updated_signal", None)
+        if updated is not None and hasattr(updated, "connect"):
+            updated.connect(self._on_mod_files_changed)
 
         self.tree.setItemDelegate(
             TintDelegate(self.tree, self._tree_uuid, self._color, self._tooltip)
@@ -411,6 +414,14 @@ class OverrideHighlighter(QObject):
             self._cache_path().write_text(json.dumps(data), encoding="utf-8")
         except Exception as e:
             logger.warning(f"Could not save override cache: {e}")
+
+    def _on_mod_files_changed(self, mod_path: str) -> None:
+        """Re-check a changed mod's folders on the next scan."""
+        prefix = str(mod_path)
+        self._confirmed_folders = {
+            f for f in self._confirmed_folders if not f.startswith(prefix)
+        }
+        self._scan_timer.start()
 
     def clear_cache(self) -> None:
         """Forget all scanned asset lists and scan again."""

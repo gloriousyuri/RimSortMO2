@@ -360,6 +360,16 @@ class LibraryPanel(QWidget):
         self.tree.layout_changed_signal.connect(self._on_layout_changed)
         self.tree.customContextMenuRequested.connect(self._show_context_menu)
 
+        # RimSort's file watcher updates single mods without rebuilding the
+        # lists; follow those changes too
+        for signal_name in ("mod_metadata_updated_signal",):
+            signal = getattr(metadata_controller, signal_name, None)
+            if signal is not None and hasattr(signal, "connect"):
+                signal.connect(self._on_mod_updated)
+        for signal_name in ("mod_created_signal", "mod_deleted_signal"):
+            signal = getattr(metadata_controller, signal_name, None)
+            if signal is not None and hasattr(signal, "connect"):
+                signal.connect(self.schedule_refresh)
         self.active_list.list_update_signal.connect(self.schedule_refresh)
         self.inactive_list.list_update_signal.connect(self.schedule_refresh)
         self.active_list.currentItemChanged.connect(self._on_list_current_changed)
@@ -534,6 +544,18 @@ class LibraryPanel(QWidget):
         if item.text(COL_VERSION) != version:
             item.setText(COL_VERSION, version)
             item.setForeground(COL_VERSION, QBrush(QColor("#6fbf4a")))
+
+    def _on_mod_updated(self, mod_path: str) -> None:
+        """A mod's files changed on disk: refresh its row in place."""
+        item = self._mod_items.get(str(mod_path))
+        if item is None:
+            self.schedule_refresh()
+            return
+        self._updating = True
+        try:
+            self._fill_mod_item(item, str(mod_path))
+        finally:
+            self._updating = False
 
     def _make_mod_item(self, uuid: str, parent: QTreeWidgetItem) -> QTreeWidgetItem:
         item = QTreeWidgetItem()
@@ -927,6 +949,29 @@ class LibraryPanel(QWidget):
         )
         selected_mods = self._selected_mod_uuids()
         if selected_mods:
+            # MO2 style "Send to": move the selected mods into a separator
+            send_menu = menu.addMenu(self.tr("Send to"))
+            root = self.tree.invisibleRootItem()
+            separators = [
+                child
+                for i in range(root.childCount())
+                if (child := root.child(i)) is not None
+                and child.data(0, KIND_ROLE) == KIND_SEP
+            ]
+            for sep in separators:
+                add(send_menu, sep.text(0), self._send_to_callback(selected_mods, sep))
+            if separators:
+                send_menu.addSeparator()
+            add(
+                send_menu,
+                self.tr("No separator (bottom)"),
+                lambda: self.send_to(selected_mods, None),
+            )
+            add(
+                send_menu,
+                self.tr("New separator..."),
+                lambda: self.add_separator(above=None),
+            )
             add(menu, self.tr("Enable selected"), lambda: self.activate(selected_mods))
             add(
                 menu,
@@ -934,6 +979,29 @@ class LibraryPanel(QWidget):
                 lambda: self.deactivate(selected_mods),
             )
         return callbacks
+
+    def _send_to_callback(
+        self, uuids: list[str], separator: QTreeWidgetItem
+    ) -> Callable[[], None]:
+        return lambda: self.send_to(uuids, separator)
+
+    def send_to(self, uuids: list[str], separator: QTreeWidgetItem | None) -> None:
+        """Move mods to the end of a separator (or to the bottom, ungrouped)."""
+        root = self.tree.invisibleRootItem()
+        target = separator if separator is not None else root
+        for uuid in uuids:
+            item = self._mod_items.get(uuid)
+            if item is None:
+                continue
+            parent = item.parent() or root
+            parent.removeChild(item)
+            target.addChild(item)
+        if separator is not None:
+            separator.setExpanded(True)
+        last = self._mod_items.get(uuids[-1]) if uuids else None
+        if last is not None:
+            self.tree.scrollToItem(last)
+        self._schedule_save()
 
     def _selected_mod_uuids(self) -> list[str]:
         return [

@@ -203,3 +203,24 @@ def test_library_rows_pick_up_new_versions(qtbot: Any, tmp_path: Path) -> None:
     mod.mod_version = "0.6.6"
     lib._sync_mods()
     assert lib._mod_items["/mods/a"].text(2) == "0.6.6"
+
+
+def test_library_row_follows_file_watcher_update(qtbot: Any, tmp_path: Path) -> None:
+    panel = _make_panel(qtbot, tmp_path)
+    lib = panel.library_panel
+    mod = panel.metadata_controller.mods_metadata["/mods/b"]
+    mod.mod_version = "1.0"
+    lib._on_mod_updated("/mods/b")
+    assert lib._mod_items["/mods/b"].text(2) == "1.0"
+
+
+def test_send_to_separator(qtbot: Any, tmp_path: Path) -> None:
+    panel = _make_panel(qtbot, tmp_path)
+    lib = panel.library_panel
+    root = lib.tree.invisibleRootItem()
+    sep = lib._make_separator("Textures", None, parent=root)
+    lib.send_to(["/mods/a", "/mods/c"], sep)
+    assert lib.layout_entries()[-1]["mods"] == ["/mods/a", "/mods/c"]
+    lib.send_to(["/mods/a"], None)
+    entries = lib.layout_entries()
+    assert entries[-1] == {"type": "mod", "path": "/mods/a"}
