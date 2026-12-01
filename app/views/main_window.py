@@ -295,7 +295,22 @@ class MainWindow(QMainWindow):
         q_app = QApplication.instance()
         if not isinstance(q_app, QApplication):
             return
+        # The MO2 loading overlay (and the widgets it sits inside) stay enabled
+        # so its animation is not drawn greyed out; their other children are
+        # still disabled one by one below
+        keep_enabled: set[QWidget] = set()
+        overlay = getattr(self.main_content_panel, "loading_overlay", None)
+        if overlay is not None:
+            parent: QWidget | None = overlay
+            while parent is not None:
+                keep_enabled.add(parent)
+                parent = parent.parentWidget()
         for widget in q_app.allWidgets():
+            if widget in keep_enabled or (
+                overlay is not None and overlay.isAncestorOf(widget)
+            ):
+                widget.setEnabled(True)
+                continue
             widget.setEnabled(
                 enable
                 and (
