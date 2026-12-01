@@ -223,8 +223,8 @@ class ModListItemInner(QWidget):
         self.compact = compact
         if compact and isinstance(mod, AboutXmlMod) and mod.package_id:
             self.list_item_name = str(mod.package_id)
-        # Core and DLC in italics, like MO2 shows master files
-        self._italic = compact and mod is not None and mod.mod_type == ModType.LUDEON
+        # Core and DLC in bold; mods that lose files to an override in italics
+        self._bold = compact and mod is not None and mod.mod_type == ModType.LUDEON
         self.main_label = QLabel()
         self.mod_tags_label = QLabel()
         self.mod_tags_label.setObjectName("ListItemTagsLabel")
@@ -234,10 +234,10 @@ class ModListItemInner(QWidget):
         self.main_item_layout = QHBoxLayout()
         self.main_item_layout.setContentsMargins(0, 0, 0, 0)
         self.main_item_layout.setSpacing(0)
-        if self._italic:
-            italic_font = QFont(self.main_label.font())
-            italic_font.setItalic(True)
-            self.main_label.setFont(italic_font)
+        if self._bold:
+            bold_font = QFont(self.main_label.font())
+            bold_font.setBold(True)
+            self.main_label.setFont(bold_font)
         self.font_metrics = QFontMetrics(self.main_label.font())
 
         # Icons that are conditional
@@ -458,6 +458,16 @@ class ModListItemInner(QWidget):
             return
         self.flags_box.setFixedWidth(max(0, flags_width))
         self.index_label.setFixedWidth(max(0, index_width - 4))
+
+    def set_overridden(self, overridden: bool) -> None:
+        """Italic when another mod overrides some of this mod's files."""
+        font = QFont(self.main_label.font())
+        if font.italic() == overridden:
+            return
+        font.setItalic(overridden)
+        self.main_label.setFont(font)
+        self.font_metrics = QFontMetrics(font)
+        self.resizeEvent(QResizeEvent(self.size(), self.size()))
 
     def set_index(self, index: int) -> None:
         if self.compact and self.index_label.text() != str(index):
@@ -1352,6 +1362,8 @@ class ModListWidget(QListWidget):
         # MO2 style compact rows (package id, flags, index), set by ModsPanel
         self.compact_rows = False
         self.compact_widths: tuple[int, int] = (110, 48)
+        # Mods that lose at least one file to another mod (shown in italics)
+        self.overridden_uuids: set[str] = set()
 
         # Cache MetadataController instance
         self.metadata_controller = metadata_controller
@@ -3123,6 +3135,7 @@ class ModListWidget(QListWidget):
             if self.compact_rows:
                 widget.set_compact_columns(*self.compact_widths)
                 widget.set_index(self.row(item))
+                widget.set_overridden(uuid in self.overridden_uuids)
                 widget.deactivate_requested.connect(self.deactivate_requested)
             widget.toggle_warning_signal.connect(self.toggle_warning)
             widget.toggle_error_signal.connect(self.toggle_warning)
@@ -3148,6 +3161,14 @@ class ModListWidget(QListWidget):
             widget = self.itemWidget(self.item(row))
             if isinstance(widget, ModListItemInner):
                 widget.set_compact_columns(flags_width, index_width)
+
+    def set_overridden_uuids(self, uuids: set[str]) -> None:
+        """Update which built rows show in italics."""
+        self.overridden_uuids = uuids
+        for row in range(self.count()):
+            widget = self.itemWidget(self.item(row))
+            if isinstance(widget, ModListItemInner) and widget.compact:
+                widget.set_overridden(widget.path in uuids)
 
     def refresh_row_indexes(self) -> None:
         """Update the load order numbers shown on built rows."""
@@ -4640,7 +4661,6 @@ class ModsPanel(QWidget):
         self.override_highlighter = OverrideHighlighter(
             self.library_panel.tree, LIBRARY_KEY_ROLE, aml, self.metadata_controller
         )
-        self.override_highlighter.status_changed.connect(self.library_panel.set_status)
         self.library_panel.rescan_overrides_requested.connect(
             self.override_highlighter.clear_cache
         )

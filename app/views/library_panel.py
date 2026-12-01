@@ -217,6 +217,8 @@ class LibraryTree(QTreeWidget):
             lambda *_: save_layout_value("library_header", header.saveState())
         )
         self.setIconSize(QSize(34, 16))
+        # Same gap before the scrollbar as the load order list
+        self.setViewportMargins(0, 0, 12, 0)
         self.setAlternatingRowColors(True)
         self.setRootIsDecorated(True)
         self.setIndentation(14)
@@ -334,9 +336,6 @@ class LibraryPanel(QWidget):
 
         self.tree = LibraryTree()
         layout.addWidget(self.tree)
-        self.status_label = QLabel()
-        self.status_label.setObjectName("mo2LibraryStatus")
-        layout.addWidget(self.status_label)
         self.setLayout(layout)
 
         # Debounced refresh from the two mod lists
@@ -852,9 +851,6 @@ class LibraryPanel(QWidget):
             if top.data(0, KIND_ROLE) == KIND_SEP:
                 top.setExpanded(expanded)
         self._schedule_save()
-
-    def set_status(self, text: str) -> None:
-        self.status_label.setText(text)
 
     def _visible_mod_uuids(self) -> list[str]:
         """Mods not hidden by the search box."""

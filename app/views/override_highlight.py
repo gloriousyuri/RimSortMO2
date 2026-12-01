@@ -27,7 +27,14 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QHelpEvent, QPainter, QPaintEvent
+from PySide6.QtGui import (
+    QColor,
+    QHelpEvent,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPaintEvent,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QListWidget,
@@ -167,7 +174,6 @@ class OverrideHighlighter(QObject):
     """Connects the scanner to the library tree and the load order list."""
 
     _scan_finished = Signal(int, object, object)
-    status_changed = Signal(str)
 
     def __init__(
         self,
@@ -208,6 +214,9 @@ class OverrideHighlighter(QObject):
         )
         self.tree.currentItemChanged.connect(self._on_tree_current)
         self.active_list.currentItemChanged.connect(self._on_list_current)
+        for view in (self.tree, self.active_list):
+            view.installEventFilter(self)
+            view.viewport().installEventFilter(self)
         self.tree.itemExpanded.connect(lambda *_: self._update_markers())
         self.tree.itemCollapsed.connect(lambda *_: self._update_markers())
 
@@ -271,6 +280,35 @@ class OverrideHighlighter(QObject):
         path = getattr(data, "path", None)
         if isinstance(path, str) and not is_divider_uuid(path):
             self.set_focus(path)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        """Esc, or a click on empty space, clears the selection and highlights."""
+        if event.type() == QEvent.Type.KeyPress and isinstance(event, QKeyEvent):
+            if event.key() == Qt.Key.Key_Escape and watched in (
+                self.tree,
+                self.active_list,
+            ):
+                self.clear_focus()
+                return True
+        elif (
+            event.type() == QEvent.Type.MouseButtonPress
+            and isinstance(event, QMouseEvent)
+            and event.button() == Qt.MouseButton.LeftButton
+        ):
+            for view in (self.tree, self.active_list):
+                if (
+                    watched is view.viewport()
+                    and not view.indexAt(event.position().toPoint()).isValid()
+                ):
+                    self.clear_focus()
+                    break
+        return False
+
+    def clear_focus(self) -> None:
+        for view in (self.tree, self.active_list):
+            view.clearSelection()
+            view.setCurrentIndex(QModelIndex())
+        self.set_focus(None)
 
     def set_focus(self, uuid: str | None) -> None:
         if uuid == self.focus:
@@ -403,7 +441,6 @@ class OverrideHighlighter(QObject):
         generation = self._generation
         known_assets = dict(self._assets)
         known_sigs = dict(self._signatures)
-        self.status_changed.emit(self.tr("Scanning mod files for overrides..."))
 
         def work() -> None:
             # Asset lists are cached per load folder: which folders a mod
@@ -451,10 +488,7 @@ class OverrideHighlighter(QObject):
         if generation != self._generation:
             return
         self.overrides = overrides
-        conflicted = len(overrides)
-        self.status_changed.emit(
-            self.tr("Overrides: {count} mod(s) share textures or sounds").format(
-                count=conflicted
-            )
-        )
+        set_overridden = getattr(self.active_list, "set_overridden_uuids", None)
+        if set_overridden is not None:
+            set_overridden({uuid for uuid, info in overrides.items() if info.loses})
         self._apply()
