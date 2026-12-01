@@ -61,6 +61,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QToolButton,
@@ -4442,6 +4443,29 @@ class ModsPanel(QWidget):
     # userData; avoid index-based mappings which are fragile if ordering
     # changes or items are hidden.
 
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.Show, QEvent.Type.Hide):
+            try:
+                aml = self.active_mods_list
+                if watched is aml or watched is aml.verticalScrollBar():
+                    QTimer.singleShot(0, self._sync_load_order_header)
+            except RuntimeError:
+                # The list is already gone while the app shuts down
+                pass
+        return super().eventFilter(watched, event)
+
+    def _sync_load_order_header(self) -> None:
+        """Inset the load order header to match where the rows are drawn."""
+        try:
+            aml = self.active_mods_list
+            viewport = aml.viewport().geometry()
+        except RuntimeError:
+            return
+        left = viewport.left()
+        # QListWidget::item has margin-right: 12px in the themes
+        right = aml.width() - viewport.right() - 1 + 12
+        self._load_order_header_layout.setContentsMargins(left, 0, right, 0)
+
     def _show_library(self) -> None:
         self.left_stack.setCurrentWidget(self.library_panel)
         self.library_panel.schedule_refresh()
@@ -4639,9 +4663,21 @@ class ModsPanel(QWidget):
             default_sizes={2: 110, 3: 48},
             state_key="load_order_header",
         )
-        self.active_panel.insertWidget(
-            self.active_panel.indexOf(aml), self.load_order_header
+        # The rows stop short of the list's frame, scrollbar and item margin,
+        # so the header is inset by the same amount to keep columns aligned
+        self.load_order_header_box = QWidget()
+        self._load_order_header_layout = QHBoxLayout(self.load_order_header_box)
+        self._load_order_header_layout.setContentsMargins(0, 0, 0, 0)
+        self._load_order_header_layout.addWidget(self.load_order_header)
+        self.load_order_header_box.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
         )
+        self.load_order_header_box.setFixedHeight(self.load_order_header.height())
+        self.active_panel.insertWidget(
+            self.active_panel.indexOf(aml), self.load_order_header_box
+        )
+        aml.installEventFilter(self)
+        aml.verticalScrollBar().installEventFilter(self)
         self.load_order_header.sectionResized.connect(
             lambda *_: aml.set_compact_widths(
                 self.load_order_header.sectionSize(2),
