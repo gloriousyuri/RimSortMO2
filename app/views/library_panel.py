@@ -14,12 +14,13 @@ from pathlib import Path
 from typing import Any
 
 from loguru import logger
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QDropEvent, QFont
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QDropEvent, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QColorDialog,
     QHBoxLayout,
+    QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -34,7 +35,10 @@ from PySide6.QtWidgets import (
 
 from app.controllers.metadata_controller import MetadataController
 from app.models.divider import is_divider_uuid
+from app.models.metadata.metadata_structure import AboutXmlMod, ModType
 from app.models.settings import Settings
+from app.utils.app_info import AppInfo
+from app.views.mo2_layout import restore_layout_value, save_layout_value
 
 LAYOUT_FILE_NAME = "mod_library.json"
 LAYOUT_VERSION = 1
@@ -45,6 +49,43 @@ COLOR_ROLE = Qt.ItemDataRole.UserRole + 2
 
 KIND_MOD = "mod"
 KIND_SEP = "sep"
+
+COL_NAME, COL_FLAGS, COL_VERSION, COL_POS = range(4)
+
+_SOURCE_ICONS = {
+    ModType.LUDEON: "ludeon_icon.png",
+    ModType.LOCAL: "local_icon.png",
+    ModType.GIT: "git.png",
+    ModType.STEAM_CMD: "steamcmd_icon.png",
+    ModType.STEAM_WORKSHOP: "steam_icon.png",
+}
+_flag_icon_cache: dict[tuple[str, str], QIcon] = {}
+
+
+def flags_icon(source: str, kind: str) -> QIcon:
+    """Source and C#/XML icons side by side, like the load order Flags column."""
+    key = (source, kind)
+    if key not in _flag_icon_cache:
+        folder = AppInfo().theme_data_folder / "default-icons"
+        pixmap = QPixmap(34, 16)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        for x, name in ((0, source), (18, kind)):
+            icon = QPixmap(str(folder / name))
+            if not icon.isNull():
+                painter.drawPixmap(
+                    x,
+                    0,
+                    icon.scaled(
+                        16,
+                        16,
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    ),
+                )
+        painter.end()
+        _flag_icon_cache[key] = QIcon(pixmap)
+    return _flag_icon_cache[key]
 
 
 def _at(parent: QTreeWidgetItem, index: int) -> QTreeWidgetItem:
@@ -148,8 +189,25 @@ class LibraryTree(QTreeWidget):
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("ModLibrary")
-        self.setHeaderHidden(True)
-        self.setColumnCount(1)
+        self.setColumnCount(4)
+        self.setHeaderLabels(
+            [self.tr("Mod name"), self.tr("Flags"), self.tr("Version"), "#"]
+        )
+        header = self.header()
+        header.setStretchLastSection(False)
+        header.setSectionsClickable(False)
+        header.setSectionResizeMode(COL_NAME, QHeaderView.ResizeMode.Stretch)
+        for column, size in ((COL_FLAGS, 44), (COL_VERSION, 80), (COL_POS, 46)):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
+            header.resizeSection(column, size)
+        state = restore_layout_value("library_header")
+        if state is not None:
+            header.restoreState(state)
+        header.sectionResized.connect(
+            lambda *_: save_layout_value("library_header", header.saveState())
+        )
+        self.setIconSize(QSize(34, 16))
+        self.setAlternatingRowColors(True)
         self.setRootIsDecorated(True)
         self.setIndentation(14)
         self.setUniformRowHeights(True)
@@ -342,6 +400,7 @@ class LibraryPanel(QWidget):
         else:
             self._sync_mods()
         self._update_checks()
+        self._update_positions()
         self.apply_filter(self.search.text())
 
     def _build_from_layout(self) -> None:
@@ -431,8 +490,22 @@ class LibraryPanel(QWidget):
         item.setData(0, KEY_ROLE, uuid)
         item.setText(0, self._mod_name(uuid))
         mod = self.metadata_controller.get_mod(uuid)
-        package_id = getattr(mod, "package_id", "") if mod else ""
+        package_id = str(mod.package_id) if isinstance(mod, AboutXmlMod) else ""
         item.setToolTip(0, f"{package_id}\n{uuid}" if package_id else uuid)
+        if mod is not None:
+            source = _SOURCE_ICONS.get(mod.mod_type, "local_icon.png")
+            kind = "csharp.png" if getattr(mod, "c_sharp_mod", False) else "xml.png"
+            item.setIcon(COL_FLAGS, flags_icon(source, kind))
+            item.setToolTip(
+                COL_FLAGS,
+                self.tr("{source}, {kind}").format(
+                    source=mod.mod_type.name.replace("_", " ").title(),
+                    kind="C#" if kind == "csharp.png" else "XML",
+                ),
+            )
+        if isinstance(mod, AboutXmlMod) and mod.mod_version:
+            item.setText(COL_VERSION, mod.mod_version)
+            item.setForeground(COL_VERSION, QBrush(QColor("#6fbf4a")))
         item.setFlags(
             Qt.ItemFlag.ItemIsEnabled
             | Qt.ItemFlag.ItemIsSelectable
@@ -460,8 +533,14 @@ class LibraryPanel(QWidget):
             | Qt.ItemFlag.ItemIsDropEnabled
         )
         sep.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
+        sep.setTextAlignment(
+            0, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
+        )
+        font.setItalic(True)
+        sep.setFont(0, font)
         self._apply_separator_color(sep, color)
         parent.addChild(sep)
+        sep.setFirstColumnSpanned(True)
         return sep
 
     @staticmethod
@@ -502,6 +581,7 @@ class LibraryPanel(QWidget):
         return entries
 
     def _schedule_save(self) -> None:
+        self._update_positions()
         self._save_timer.start()
 
     def save(self) -> None:
@@ -511,6 +591,17 @@ class LibraryPanel(QWidget):
 
     def _on_layout_changed(self) -> None:
         self._schedule_save()
+
+    def _update_positions(self) -> None:
+        """Number the mods top to bottom (cosmetic, not the load order)."""
+        self._updating = True
+        try:
+            for position, uuid in enumerate(self.iter_mod_uuids(), start=1):
+                item = self._mod_items.get(uuid)
+                if item is not None and item.text(COL_POS) != str(position):
+                    item.setText(COL_POS, str(position))
+        finally:
+            self._updating = False
 
     def _on_expand_changed(self, item: QTreeWidgetItem) -> None:
         if not self._updating:

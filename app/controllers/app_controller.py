@@ -18,6 +18,7 @@ from app.utils.dds_utility import DDSUtility
 from app.utils.gui_info import GUIInfo
 from app.utils.steam.steamcmd.wrapper import SteamcmdInterface
 from app.views.main_window import MainWindow
+from app.views.mo2_layout import switch_to_mo2_theme_once
 from app.views.settings_dialog import SettingsDialog
 
 app_translator = QTranslator()
@@ -77,6 +78,7 @@ class AppController(QObject):
         """Initializes the settings model, view, and controller."""
         self.settings = Settings()
         self.settings.load()
+        switch_to_mo2_theme_once(self.settings)
         self.initialize_translator(self.settings.language)
         self.settings_dialog = SettingsDialog()
         self.settings_controller = SettingsController(

@@ -1,17 +1,101 @@
-name: Build MO2 fork
+name: Build MO2 fork (Windows)
 on:
   push:
     branches: [mo2-library]
+  workflow_dispatch:
 
 permissions: {}
 
+env:
+  MO2_VERSION: "0.2.0"
+
 jobs:
-  build:
+  build-windows:
     permissions:
-      id-token: write
       contents: read
-      attestations: write
-      packages: write
-    uses: ./.github/workflows/build.yml
-    with:
-      attest: false
+    runs-on: windows-latest
+    steps:
+      - name: Check-out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Make version.xml
+        shell: bash
+        run: |
+          IFS=. read -r major minor patch <<< "$MO2_VERSION"
+          {
+          echo "<version>"
+          echo "  <version>v$MO2_VERSION</version>"
+          echo "  <major>$major</major>"
+          echo "  <minor>$minor</minor>"
+          echo "  <patch>$patch</patch>"
+          echo "  <increment>0</increment>"
+          echo "  <commit>${{ github.sha }}</commit>"
+          echo "  <tag>v$MO2_VERSION</tag>"
+          echo "</version>"
+          } > version.xml
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version-file: "pyproject.toml"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          activate-environment: true
+
+      - name: Install Dependencies
+        shell: bash
+        run: uv sync --locked --no-dev --group build
+
+      - name: Compile translations
+        shell: bash
+        run: |
+          shopt -s nullglob
+          rm -f locales/*.qm
+          for ts_file in locales/*.ts; do
+            uv run --frozen pyside6-lrelease "$ts_file" -qm "${ts_file%.ts}.qm"
+          done
+
+      - name: Prepare build files
+        shell: bash
+        run: uv run --frozen python ./distribute.py --product-version="$MO2_VERSION.0" --skip-build
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build
+        uses: Nuitka/Nuitka-Action@v1.5
+        with:
+          nuitka-version: 4.3.1
+          script-name: app/
+          python-flag: -m
+          mode: standalone
+          static-libpython: auto
+          product-version: ${{ env.MO2_VERSION }}.0
+          file-description: "RimSort MO2"
+          include-data-files: |
+            version.xml=version.xml
+          nofollow-import-to: >-
+            numpy,
+            sqlalchemy.dialects.mssql,
+            sqlalchemy.dialects.mysql,
+            sqlalchemy.dialects.oracle,
+            sqlalchemy.dialects.postgresql
+        env:
+          PYTHONPATH: ${{ github.workspace }}\submodules\SteamworksPy
+
+      - name: Rename build folder
+        shell: bash
+        run: mv build/app.dist build/RimSortMO2
+
+      # Uploaded as a plain folder: the download is a normal zip, no .tar inside
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: RimSortMO2_Windows_v${{ env.MO2_VERSION }}
+          path: build/RimSortMO2
+          if-no-files-found: error

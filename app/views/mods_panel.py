@@ -44,6 +44,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QCheckBox,
     QColorDialog,
     QComboBox,
     QDialog,
@@ -125,6 +126,7 @@ from app.views.dialogue import (
 from app.views.divider_widget import DividerItemInner
 from app.views.filter_panel import FilterButton
 from app.views.library_panel import LibraryPanel
+from app.views.mo2_layout import ColumnHeader
 
 
 class ModListItemInner(QWidget):
@@ -135,6 +137,8 @@ class ModListItemInner(QWidget):
 
     toggle_warning_signal = Signal(str, str)
     toggle_error_signal = Signal(str, str)
+    # Compact (MO2 style) rows: the row's checkbox was unticked
+    deactivate_requested = Signal(str)
 
     def __init__(
         self,
@@ -151,6 +155,7 @@ class ModListItemInner(QWidget):
         show_tags: bool = False,
         metadata_controller: MetadataController | None = None,
         soft_warning: bool = False,
+        compact: bool = False,
     ) -> None:
         """
         Initialize the QWidget with mod path. Metadata can be accessed via MetadataController.
@@ -210,6 +215,10 @@ class ModListItemInner(QWidget):
         if not isinstance(name_value, str):
             name_value = "name error in mod about.xml"
         self.list_item_name = name_value
+        # Compact rows (load order pane) show the package id, like MO2's plugins
+        self.compact = compact
+        if compact and isinstance(mod, AboutXmlMod) and mod.package_id:
+            self.list_item_name = str(mod.package_id)
         self.main_label = QLabel()
         self.mod_tags_label = QLabel()
         self.mod_tags_label.setObjectName("ListItemTagsLabel")
@@ -379,6 +388,8 @@ class ModListItemInner(QWidget):
             )
         self.main_item_layout.addStretch()
         self.setLayout(self.main_item_layout)
+        if compact:
+            self._build_compact_layout()
         self.update_tags_label()
 
         # Reveal if errors or warnings exist
@@ -390,6 +401,61 @@ class ModListItemInner(QWidget):
             self.error_icon_label.setHidden(False)
 
         self._last_icon_count = self.count_icons(self)
+
+    def _build_compact_layout(self) -> None:
+        """
+        Rearrange the row into columns: checkbox, package id, flags, index.
+
+        The flag icons are the same widgets as in the normal row, so their
+        tooltips and click actions keep working.
+        """
+        layout = self.main_item_layout
+        widgets: list[QWidget] = []
+        while layout.count():
+            layout_item = layout.takeAt(0)
+            widget = layout_item.widget() if layout_item is not None else None
+            if widget is not None:
+                widgets.append(widget)
+        flag_widgets = [
+            w for w in widgets if w not in (self.main_label, self.mod_tags_label)
+        ]
+        self.compact_checkbox = QCheckBox()
+        self.compact_checkbox.setChecked(True)
+        self.compact_checkbox.setToolTip(self.tr("Untick to remove from load order"))
+        self.compact_checkbox.toggled.connect(self._on_compact_checkbox_toggled)
+        self.flags_box = QWidget()
+        flags_layout = QHBoxLayout(self.flags_box)
+        flags_layout.setContentsMargins(0, 0, 0, 0)
+        flags_layout.setSpacing(1)
+        for widget in flag_widgets:
+            flags_layout.addWidget(widget)
+        flags_layout.addStretch()
+        self.index_label = QLabel()
+        self.index_label.setObjectName("ListItemIndexLabel")
+        self.index_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        layout.setSpacing(4)
+        layout.addWidget(self.compact_checkbox)
+        layout.addWidget(self.main_label, 1)
+        layout.addWidget(self.mod_tags_label)
+        layout.addWidget(self.flags_box)
+        layout.addWidget(self.index_label)
+
+    def set_compact_columns(self, flags_width: int, index_width: int) -> None:
+        """Match the flags and index columns to the header above the list."""
+        if not self.compact:
+            return
+        self.flags_box.setFixedWidth(max(0, flags_width))
+        self.index_label.setFixedWidth(max(0, index_width - 4))
+
+    def set_index(self, index: int) -> None:
+        if self.compact and self.index_label.text() != str(index):
+            self.index_label.setText(str(index))
+
+    def _on_compact_checkbox_toggled(self, checked: bool) -> None:
+        if not checked:
+            self.deactivate_requested.emit(self.path)
 
     def __on_error_icon_clicked(self) -> None:
         mod = self.metadata_controller.get_mod(self.path)
@@ -589,6 +655,15 @@ class ModListItemInner(QWidget):
         :param event: the resize event
         :param icon_count: int, the number of icons to consider for width calculation. If -1, icon count will be calculated
         """
+        if self.compact:
+            # The label stretches between fixed columns; just elide to fit
+            name_width = max(0, self.main_label.width())
+            self.main_label.setText(
+                self.font_metrics.elidedText(
+                    self.list_item_name, Qt.TextElideMode.ElideRight, name_width
+                )
+            )
+            return super().resizeEvent(event)
         if icon_count == -1:
             # Count the number of QLabel widgets with QIcon and calculate total icon width
             icon_count = self.count_icons(self)
@@ -1245,6 +1320,8 @@ class ModListWidget(QListWidget):
     tags_changed_signal = Signal()
     update_git_mods_signal = Signal(list)
     steamdb_blacklist_signal = Signal(list)
+    # Compact rows: a row's checkbox asked for the mod to leave the load order
+    deactivate_requested = Signal(str)
 
     def __init__(
         self,
@@ -1262,6 +1339,9 @@ class ModListWidget(QListWidget):
 
         # Cache list_type for later use
         self.list_type = list_type
+        # MO2 style compact rows (package id, flags, index), set by ModsPanel
+        self.compact_rows = False
+        self.compact_widths: tuple[int, int] = (110, 48)
 
         # Cache MetadataController instance
         self.metadata_controller = metadata_controller
@@ -3035,7 +3115,12 @@ class ModListWidget(QListWidget):
                 show_tags=show_tags,
                 metadata_controller=self.metadata_controller,
                 soft_warning=bool(data.__dict__.get("soft_warning", False)),
+                compact=self.compact_rows,
             )
+            if self.compact_rows:
+                widget.set_compact_columns(*self.compact_widths)
+                widget.set_index(self.row(item))
+                widget.deactivate_requested.connect(self.deactivate_requested)
             widget.toggle_warning_signal.connect(self.toggle_warning)
             widget.toggle_error_signal.connect(self.toggle_warning)
             item.setSizeHint(widget.sizeHint())
@@ -3052,6 +3137,23 @@ class ModListWidget(QListWidget):
 
             # Ensure initial icon states reflect current item data
             widget.repolish(item)
+
+    def set_compact_widths(self, flags_width: int, index_width: int) -> None:
+        """Resize the flags and index columns of every built row."""
+        self.compact_widths = (flags_width, index_width)
+        for row in range(self.count()):
+            widget = self.itemWidget(self.item(row))
+            if isinstance(widget, ModListItemInner):
+                widget.set_compact_columns(flags_width, index_width)
+
+    def refresh_row_indexes(self) -> None:
+        """Update the load order numbers shown on built rows."""
+        if not self.compact_rows:
+            return
+        for row in range(self.count()):
+            widget = self.itemWidget(self.item(row))
+            if isinstance(widget, ModListItemInner):
+                widget.set_index(row)
 
     def check_widgets_visible(self) -> None:
         # This function checks the visibility of each item and creates a widget if the item is visible and not already setup.
@@ -4501,6 +4603,41 @@ class ModsPanel(QWidget):
             lambda: self.left_stack.setCurrentWidget(self.inactive_container)
         )
         self.back_to_library_button.clicked.connect(self._show_library)
+
+        # Load order rows in MO2 style columns: checkbox, package id, flags, index
+        aml = self.active_mods_list
+        aml.compact_rows = True
+        aml.setAlternatingRowColors(True)
+        self.load_order_header = ColumnHeader(
+            ["", self.tr("Package ID"), self.tr("Flags"), self.tr("Index")],
+            stretch_column=1,
+            fixed={0: 26},
+            default_sizes={2: 110, 3: 48},
+            state_key="load_order_header",
+        )
+        self.active_panel.insertWidget(
+            self.active_panel.indexOf(aml), self.load_order_header
+        )
+        self.load_order_header.sectionResized.connect(
+            lambda *_: aml.set_compact_widths(
+                self.load_order_header.sectionSize(2),
+                self.load_order_header.sectionSize(3),
+            )
+        )
+        aml.compact_widths = (
+            self.load_order_header.sectionSize(2),
+            self.load_order_header.sectionSize(3),
+        )
+        self._index_timer = QTimer(self)
+        self._index_timer.setSingleShot(True)
+        self._index_timer.setInterval(0)
+        self._index_timer.timeout.connect(aml.refresh_row_indexes)
+        aml.list_update_signal.connect(lambda *_: self._index_timer.start())
+        aml.deactivate_requested.connect(
+            lambda uuid: QTimer.singleShot(
+                0, lambda: self.library_panel.deactivate([uuid])
+            )
+        )
 
         # Connect signals and slots
         self.connect_signals()

@@ -175,7 +175,7 @@ class Settings(QObject):
 
         # Theme
         self.enable_themes: bool = True
-        self.theme_name: str = "RimPy"
+        self.theme_name: str = "MO2Dark"
 
         self.font_family: str = QApplication.font().family()
         self.font_size: int = 12

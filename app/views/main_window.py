@@ -44,6 +44,7 @@ from app.views.dialogue import BinaryChoiceDialog
 from app.views.file_search_dialog import FileSearchDialog
 from app.views.main_content_panel import MainContent
 from app.views.menu_bar import MenuBar
+from app.views.mo2_layout import apply_mo2_layout
 from app.views.player_log_tab import PlayerLogTab
 from app.views.status_panel import Status
 from app.views.troubleshooting_dialog import TroubleshootingDialog
@@ -246,6 +247,9 @@ class MainWindow(QMainWindow):
 
         # Connect Instances Menu Bar signals
         EventBus().do_activate_current_instance.connect(self._switch_to_instance)
+
+        # Mod Organizer 2 style arrangement of the widgets built above
+        apply_mo2_layout(self)
 
         # launch the main window
         self._launch_main_window()
