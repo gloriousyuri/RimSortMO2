@@ -3,9 +3,9 @@ from pathlib import Path
 from typing import Any
 
 from loguru import logger
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, selectinload, sessionmaker
 
 from app.models.metadata.metadata_db import AuxMetadataEntry, Base
 from app.models.metadata.metadata_structure import ModType
@@ -150,6 +150,66 @@ class AuxMetadataController(MetadataDbController):
         return entry
 
     @staticmethod
+    def prepare_entries(
+        session: Session,
+        item_paths: list[str],
+        chunk_size: int = 500,
+        mark_current: bool = True,
+    ) -> dict[str, AuxMetadataEntry]:
+        """
+        Make sure every path has an entry marked not outdated, then load them all.
+
+        Does the work of one ``get_or_create`` plus ``update(outdated=False)`` per
+        path in a few bulk statements and a single commit. The loaded entries
+        (with tags) are answered from the session's memory by later ``get``
+        calls, as long as the caller keeps the returned dict alive: the
+        session itself only holds weak references.
+
+        :param session: The database session to load the entries into.
+        :param item_paths: The mod paths to prepare.
+        :param chunk_size: Paths per ``IN`` clause, kept under SQLite's limit.
+        :param mark_current: Clear the ``outdated`` flag on the entries.
+        :return: The entries by path.
+        """
+        paths = list(dict.fromkeys(item_paths))
+        chunks = [paths[i : i + chunk_size] for i in range(0, len(paths), chunk_size)]
+        try:
+            existing: set[str] = set()
+            for chunk in chunks:
+                existing.update(
+                    session.scalars(
+                        select(AuxMetadataEntry.path).where(
+                            AuxMetadataEntry.path.in_(chunk)
+                        )
+                    )
+                )
+            session.add_all(
+                AuxMetadataEntry(path=path) for path in paths if path not in existing
+            )
+            session.flush()
+            for chunk in chunks if mark_current else []:
+                session.execute(
+                    update(AuxMetadataEntry)
+                    .where(AuxMetadataEntry.path.in_(chunk))
+                    .where(AuxMetadataEntry.outdated.is_(True))
+                    .values(outdated=False)
+                    .execution_options(synchronize_session=False)
+                )
+            session.commit()
+        except Exception as e:
+            session.rollback()
+            logger.exception(f"Failed to prepare aux metadata entries: {e}")
+        entries: dict[str, AuxMetadataEntry] = {}
+        for chunk in chunks:
+            for entry in session.scalars(
+                select(AuxMetadataEntry)
+                .where(AuxMetadataEntry.path.in_(chunk))
+                .options(selectinload(AuxMetadataEntry.tags))
+            ):
+                entries[entry.path] = entry
+        return entries
+
+    @staticmethod
     def get(session: Session, item_path: Path | str) -> AuxMetadataEntry | None:
         """Get an aux metadata entry by the key path.
 
@@ -163,11 +223,9 @@ class AuxMetadataController(MetadataDbController):
         if isinstance(item_path, Path):
             item_path = str(item_path)
 
-        return (
-            session.query(AuxMetadataEntry)
-            .filter(AuxMetadataEntry.path == item_path)
-            .first()
-        )
+        # Primary key lookup: answered from the session's identity map when the
+        # entry is already loaded, otherwise a single SELECT.
+        return session.get(AuxMetadataEntry, item_path)
 
     @staticmethod
     def get_or_create(session: Session, item_path: Path | str) -> AuxMetadataEntry:

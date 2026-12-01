@@ -139,9 +139,16 @@ class MetadataController(QObject):
         )
 
         with self.metadata_db_controller.Session() as session:
+            prepared_entries = self.metadata_db_controller.prepare_entries(
+                session,
+                list(self.metadata_mediator.mods_metadata),
+                mark_current=False,
+            )
             for path, mod_data in self.metadata_mediator.mods_metadata.items():
                 try:
-                    entry = self.metadata_db_controller.get_or_create(session, path)
+                    entry = prepared_entries.get(
+                        path
+                    ) or self.metadata_db_controller.get_or_create(session, path)
                     entry.type = str(mod_data.mod_type)
                     entry.published_file_id = mod_data.published_file_id
                 except Exception:

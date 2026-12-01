@@ -337,12 +337,19 @@ class BaseModsPanel(QWidget):
             QStandardItem(),
         ] + items
         self.editor_model.appendRow(items)
-        checkbox_index = items[0].index()
+        pending = getattr(self, "_pending_checkboxes", None)
+        if pending is not None:
+            # Populating in bulk: add the checkbox widgets once all rows exist
+            pending.append((items[0], default_checkbox_state))
+            return
+        self._set_row_checkbox(items[0], default_checkbox_state)
+
+    def _set_row_checkbox(self, item: QStandardItem, state: bool) -> None:
         checkbox = QCheckBox()
         checkbox.setObjectName("selectCheckbox")
-        checkbox.setChecked(default_checkbox_state)
+        checkbox.setChecked(state)
         # Set the checkbox as the index widget
-        self.editor_table_view.setIndexWidget(checkbox_index, checkbox)
+        self.editor_table_view.setIndexWidget(item.index(), checkbox)
 
     def _set_all_checkbox_rows(self, value: bool) -> None:
         # Iterate through the editor's rows
@@ -1101,21 +1108,59 @@ class BaseModsPanel(QWidget):
             groups: Dictionary of groups, where key is group name, value is list of (path_key, metadata) tuples.
             add_group_headers: Whether to add header rows for each group.
         """
-        self._clear_table_model()
+        # With a big mod list, re-laying out the visible table after every row
+        # made repopulating an open panel take over a minute.
+        view = self.editor_table_view
+        sorting_enabled = view.isSortingEnabled()
+        view.setSortingEnabled(False)
+        view.setUpdatesEnabled(False)
+        # ResizeToContents headers re-measure every row on each insert, which
+        # is quadratic; size once at the end instead.
+        vertical = view.verticalHeader()
+        vertical_mode = vertical.sectionResizeMode(0) if vertical.count() else None
+        vertical.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        horizontal = view.horizontalHeader()
+        horizontal_modes = [
+            horizontal.sectionResizeMode(i) for i in range(horizontal.count())
+        ]
+        for i, mode in enumerate(horizontal_modes):
+            if mode == QHeaderView.ResizeMode.ResizeToContents:
+                horizontal.setSectionResizeMode(i, QHeaderView.ResizeMode.Fixed)
+        # Each insert re-positions every existing index widget, so the row
+        # checkboxes are added after all rows are in.
+        self._pending_checkboxes: list[tuple[QStandardItem, bool]] | None = []
+        try:
+            self._clear_table_model()
 
-        for group_key, mod_list in groups.items():
-            if add_group_headers and group_key:
-                self._add_group_header_row(group_key)
+            for group_key, mod_list in groups.items():
+                if add_group_headers and group_key:
+                    self._add_group_header_row(group_key)
 
-            for path_key, metadata in mod_list:
-                try:
-                    mod_info = self._extract_mod_info_from_metadata(path_key, metadata)
-                except (ValueError, TypeError) as e:
-                    logger.warning(
-                        f"Skipping mod {path_key}: failed to extract metadata ({e})"
-                    )
-                    continue
-                self._add_mod_row(mod_info)
+                for path_key, metadata in mod_list:
+                    try:
+                        mod_info = self._extract_mod_info_from_metadata(
+                            path_key, metadata
+                        )
+                    except (ValueError, TypeError) as e:
+                        logger.warning(
+                            f"Skipping mod {path_key}: failed to extract metadata ({e})"
+                        )
+                        continue
+                    self._add_mod_row(mod_info)
+        finally:
+            pending = self._pending_checkboxes or []
+            self._pending_checkboxes = None
+            for item, state in pending:
+                self._set_row_checkbox(item, state)
+            for i, mode in enumerate(horizontal_modes):
+                horizontal.setSectionResizeMode(i, mode)
+            vertical.setSectionResizeMode(
+                vertical_mode
+                if vertical_mode is not None
+                else QHeaderView.ResizeMode.ResizeToContents
+            )
+            view.setUpdatesEnabled(True)
+            view.setSortingEnabled(sorting_enabled)
 
     @staticmethod
     def _get_standard_mod_columns() -> list[HeaderColumn]:

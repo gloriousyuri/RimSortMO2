@@ -4050,23 +4050,28 @@ class ModListWidget(QListWidget):
         self.clear()
         self.paths = []
         if uuids:  # Insert data...
+            aux_metadata_controller = (
+                AuxMetadataController.get_or_create_cached_instance(
+                    self.settings.aux_db_path
+                )
+            )
+            mod_paths: dict[str, str] = {}
             for uuid_key in uuids:
                 if is_divider_uuid(uuid_key):
                     continue
                 _mod = self.metadata_controller.get_mod(uuid_key)
-                mod_path = str(_mod.mod_path) if _mod and _mod.mod_path else uuid_key
-                aux_metadata_controller = (
-                    AuxMetadataController.get_or_create_cached_instance(
-                        self.settings.aux_db_path
-                    )
+                mod_paths[uuid_key] = (
+                    str(_mod.mod_path) if _mod and _mod.mod_path else uuid_key
                 )
-                with aux_metadata_controller.Session() as aux_metadata_session:
-                    aux_metadata_controller.get_or_create(
-                        aux_metadata_session, mod_path
-                    )
-                    aux_metadata_controller.update(
-                        aux_metadata_session, mod_path, outdated=False
-                    )
+            # One session and one commit for the whole list instead of one
+            # per mod; entries are preloaded so per-item lookups hit memory.
+            with aux_metadata_controller.Session() as aux_metadata_session:
+                # Held for the loop: the session only keeps weak references
+                prepared_entries = aux_metadata_controller.prepare_entries(
+                    aux_metadata_session,
+                    list(mod_paths.values()) + list(mod_paths.keys()),
+                )
+                for uuid_key in mod_paths:
                     list_item = CustomListWidgetItem(self)
                     data = CustomListWidgetItemMetadata(
                         path=uuid_key,
@@ -4076,9 +4081,9 @@ class ModListWidget(QListWidget):
                         settings=self.settings,
                     )
                     data.__dict__["show_tags"] = self.show_tags
-                list_item.setData(Qt.ItemDataRole.UserRole, data)
-                self.addItem(list_item)
-                # When refreshing, update entry if needed?
+                    list_item.setData(Qt.ItemDataRole.UserRole, data)
+                    self.addItem(list_item)
+                del prepared_entries
             # Set uuids list to match the widget after all items are added
             self.paths = list(uuids)
 
