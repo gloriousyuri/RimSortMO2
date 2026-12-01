@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.controllers.metadata_controller import MetadataController
+from app.models.divider import is_divider_uuid
 from app.models.settings import Settings
 
 LAYOUT_FILE_NAME = "mod_library.json"
@@ -298,8 +299,6 @@ class LibraryPanel(QWidget):
 
     @staticmethod
     def _real_uuids(paths: list[str]) -> list[str]:
-        from app.models.divider import is_divider_uuid
-
         return [p for p in paths if not is_divider_uuid(p)]
 
     def _installed_uuids(self) -> list[str]:
