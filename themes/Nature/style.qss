@@ -1221,3 +1221,13 @@ QTreeWidget#ModLibrary::indicator:unchecked {
 QTreeWidget#ModLibrary::indicator:hover {
     border: 1px solid #5a6b5a;
 }
+
+/* Save button state (MO2 layout) */
+QPushButton[saveState="unsaved"] {
+    border: 1px solid #e0a030;
+    color: #f0c060;
+}
+QPushButton[saveState="saved"] {
+    border: 1px solid #4caf50;
+    color: #81c784;
+}

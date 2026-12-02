@@ -1364,3 +1364,13 @@ QFrame#mo2LoadingBox {
     border: 1px solid #555555;
     border-radius: 4px;
 }
+
+/* Save button state (MO2 layout) */
+QPushButton[saveState="unsaved"] {
+    border: 1px solid #e0a030;
+    color: #f0c060;
+}
+QPushButton[saveState="saved"] {
+    border: 1px solid #4caf50;
+    color: #81c784;
+}

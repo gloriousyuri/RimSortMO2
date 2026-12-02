@@ -334,6 +334,8 @@ class LibraryPanel(QWidget):
         )
         self.inactive_list_button.clicked.connect(self.show_inactive_list_signal.emit)
         search_row.addWidget(self.inactive_list_button)
+        # Keep the button off the divider between the panes
+        search_row.addSpacing(8)
         layout.addLayout(search_row)
 
         self.tree = LibraryTree()

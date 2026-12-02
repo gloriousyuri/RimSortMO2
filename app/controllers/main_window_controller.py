@@ -187,6 +187,15 @@ class MainWindowController(QObject):
             for u in self.main_window.main_content_panel.mods_panel.active_mods_list.enabled_paths()
             if not is_divider_uuid(u)
         ]
+        set_state = getattr(self.main_window.main_content_panel, "set_save_state", None)
+        if set_state is not None:
+            # MO2 layout: a steady "Save •" instead of blinking
+            unsaved = (
+                current_mod_uuids
+                != self.main_window.main_content_panel.active_mods_uuids_last_save
+            )
+            set_state("unsaved" if unsaved else "clean")
+            return
         if (
             current_mod_uuids
             != self.main_window.main_content_panel.active_mods_uuids_last_save

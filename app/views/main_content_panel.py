@@ -1982,6 +1982,22 @@ class MainContent(QObject):
         )
 
     def _do_save(self, *, for_launch: bool = False) -> bool:
+        """Save the load order, showing Saving... / Saved on the Save button."""
+        set_state = getattr(self, "set_save_state", None)
+        if set_state is not None:
+            set_state("saving")
+        saved = False
+        try:
+            saved = self._do_save_inner(for_launch=for_launch)
+            return saved
+        finally:
+            if set_state is not None:
+                if saved:
+                    set_state("saved")
+                else:
+                    EventBus().do_save_button_animation_start.emit()
+
+    def _do_save_inner(self, *, for_launch: bool = False) -> bool:
         """Return whether the proposed list was written to ModsConfig.xml."""
         logger.info("Saving current active mods to ModsConfig.xml")
         try:

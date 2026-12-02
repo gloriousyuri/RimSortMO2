@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from loguru import logger
-from PySide6.QtCore import QByteArray, QSize, Qt
+from PySide6.QtCore import QByteArray, QSize, Qt, QTimer
 from PySide6.QtGui import QIcon, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.utils.app_info import AppInfo
+from app.utils.event_bus import EventBus
 from app.views.loading_overlay import LoadingOverlay
 
 if TYPE_CHECKING:
@@ -236,10 +237,12 @@ def apply_mo2_layout(window: MainWindow) -> None:
     toolbar.addSpacing(8)
     run = window.run_button
     run.setIcon(_icon("rimworld.png"))
-    run.setIconSize(QSize(24, 24))
+    run.setIconSize(QSize(30, 30))
+    run.setText("")
+    run.setToolTip(window.tr("Run RimWorld"))
     run.setObjectName("mo2RunButton")
-    run.setMinimumWidth(140)
-    run.setMinimumHeight(34)
+    run.setMinimumWidth(64)
+    run.setMinimumHeight(38)
     toolbar.addWidget(run)
     window.main_content_layout.insertLayout(0, toolbar)
 
@@ -252,6 +255,47 @@ def apply_mo2_layout(window: MainWindow) -> None:
         button.setIconSize(QSize(16, 16))
         button.setMinimumWidth(0)
         mods_panel.active_mods_search_layout.insertWidget(0, button)
+
+    # Save button shows whether the load order is saved
+    window.save_button.setProperty("saveState", "clean")
+    save_reset = QTimer(window.save_button)
+    save_reset.setSingleShot(True)
+    save_reset.setInterval(2500)
+
+    def set_save_state(state: str) -> None:
+        button = window.save_button
+        if state == "clean" and button.property("saveState") == "saved":
+            return  # let "Saved" show for its moment
+        texts = {
+            "clean": window.tr("Save"),
+            "unsaved": window.tr("Save \u2022"),
+            "saving": window.tr("Saving..."),
+            "saved": window.tr("Saved \u2713"),
+        }
+        tooltips = {
+            "clean": window.tr("The load order is saved"),
+            "unsaved": window.tr("The load order has unsaved changes"),
+            "saving": window.tr("Saving the load order..."),
+            "saved": window.tr("Saved"),
+        }
+        button.setText(texts.get(state, window.tr("Save")))
+        button.setToolTip(tooltips.get(state, ""))
+        button.setProperty("saveState", state)
+        button.style().unpolish(button)
+        button.style().polish(button)
+        if state == "saving":
+            button.repaint()
+        if state == "saved":
+            save_reset.start()
+
+    def _after_saved() -> None:
+        if window.save_button.property("saveState") == "saved":
+            window.save_button.setProperty("saveState", "clean")
+            set_save_state("clean")
+            EventBus().do_save_button_animation_start.emit()
+
+    save_reset.timeout.connect(_after_saved)
+    content.set_save_state = set_save_state  # type: ignore[attr-defined]
 
     # 4. Library on the left, Load order / Mod info tabs on the right
     right_tabs = QTabWidget()
