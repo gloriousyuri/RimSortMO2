@@ -437,7 +437,7 @@ class MainWindow(QMainWindow):
 
         :param instance: Name of the instance currently being used.
         """
-        title = f"RimSort {AppInfo().app_version} | {instance} Instance"
+        title = f"RimSortMO2 {AppInfo().app_version} | {instance} Instance"
         if AppInfo().is_dev_mode:
             title += " [DEV]"
         self.setWindowTitle(title)

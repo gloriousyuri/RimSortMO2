@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QMenu,
-    QSizePolicy,
     QSplitter,
     QTabBar,
     QTabWidget,
@@ -33,12 +32,14 @@ from PySide6.QtWidgets import (
 from app.utils.app_info import AppInfo
 from app.utils.event_bus import EventBus
 from app.views.loading_overlay import LoadingOverlay
+from app.views.mo2_icons import line_icon
 
 if TYPE_CHECKING:
     from app.models.settings import Settings
     from app.views.main_window import MainWindow
 
 LAYOUT_STATE_FILE = "mo2_layout.json"
+TOOLBAR_BUTTON_SIZE = 32
 
 
 def load_layout_state() -> dict[str, str]:
@@ -147,13 +148,14 @@ def _icon(name: str) -> QIcon:
 
 
 def _toolbar_button(button: QAbstractButton, icon: str, tooltip: str) -> None:
-    """Restyle an existing button as a compact toolbar button."""
-    button.setIcon(_icon(icon))
+    """Restyle an existing button as a square, icon-only toolbar button."""
+    button.setIcon(line_icon(icon))
     button.setIconSize(QSize(20, 20))
+    button.setText("")
     button.setToolTip(tooltip)
-    button.setMinimumWidth(0)
-    button.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+    button.setFixedSize(TOOLBAR_BUTTON_SIZE, TOOLBAR_BUTTON_SIZE)
     button.setObjectName("mo2ToolbarButton")
+    button.setProperty("mo2Toolbar", True)
 
 
 class InstanceButton(QToolButton):
@@ -202,34 +204,34 @@ def apply_mo2_layout(window: MainWindow) -> None:
     # 2. Toolbar
     toolbar = QHBoxLayout()
     toolbar.setSpacing(4)
-    _toolbar_button(window.refresh_button, "refresh.png", window.tr("Refresh"))
-    _toolbar_button(window.clear_button, "clear.png", window.tr("Clear active mods"))
-    _toolbar_button(
-        window.restore_button, "restart_process.png", window.tr("Restore last list")
-    )
+    _toolbar_button(window.refresh_button, "refresh", window.tr("Refresh"))
+    _toolbar_button(window.clear_button, "clear", window.tr("Clear active mods"))
+    _toolbar_button(window.restore_button, "restore", window.tr("Restore last list"))
     _toolbar_button(
         mods_panel.use_this_instead_button,
-        "database.png",
-        window.tr('Check "Use This Instead" database'),
+        "swap",
+        window.tr('Check the "Use This Instead" database'),
     )
     _toolbar_button(
         mods_panel.check_dependencies_button,
-        "missing.png",
+        "dependencies",
         window.tr("Check dependencies"),
     )
-    mods_panel.use_this_instead_button.setText(window.tr("Use This Instead"))
-    mods_panel.check_dependencies_button.setText(window.tr("Dependencies"))
-    for button in (
-        window.refresh_button,
-        window.clear_button,
-        window.restore_button,
-        mods_panel.use_this_instead_button,
-        mods_panel.check_dependencies_button,
-    ):
-        toolbar.addWidget(button)
-    toolbar.addSpacing(12)
+    # Groups, MO2 style: refresh | list actions | checks
+    groups = (
+        (window.refresh_button,),
+        (window.clear_button, window.restore_button),
+        (mods_panel.use_this_instead_button, mods_panel.check_dependencies_button),
+    )
+    for index, group in enumerate(groups):
+        if index:
+            toolbar.addSpacing(10)
+        for button in group:
+            toolbar.addWidget(button)
+    toolbar.addSpacing(16)
     instance_button = InstanceButton(window.menu_bar.instances_submenu)
     instance_button.setToolTip(window.tr("Switch instance"))
+    instance_button.setFixedHeight(TOOLBAR_BUTTON_SIZE)
     toolbar.addWidget(instance_button)
     window.mo2_instance_button = instance_button  # type: ignore[attr-defined]
     toolbar.addStretch(1)
@@ -248,10 +250,10 @@ def apply_mo2_layout(window: MainWindow) -> None:
 
     # 3. Sort and Save go in front of the load order search row
     for button, icon in (
-        (window.save_button, "save_output.png"),
-        (window.sort_button, "updated.png"),
+        (window.save_button, "save"),
+        (window.sort_button, "sort"),
     ):
-        button.setIcon(_icon(icon))
+        button.setIcon(line_icon(icon))
         button.setIconSize(QSize(16, 16))
         button.setMinimumWidth(0)
         mods_panel.active_mods_search_layout.insertWidget(0, button)

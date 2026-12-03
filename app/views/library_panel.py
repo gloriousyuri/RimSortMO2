@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMenu,
     QPushButton,
+    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QTreeWidgetItemIterator,
@@ -325,6 +326,27 @@ class LibraryPanel(QWidget):
         self.search.setPlaceholderText(self.tr("Search mods..."))
         self.search.textChanged.connect(self.apply_filter)
         search_row.addWidget(self.search)
+        # Show only mods from the ticked sources (none ticked = all)
+        self.source_buttons: dict[str, QToolButton] = {}
+        for source, tooltip in (
+            ("local_icon.png", self.tr("Local mods")),
+            ("steamcmd_icon.png", self.tr("SteamCMD mods")),
+            ("steam_icon.png", self.tr("Steam Workshop mods")),
+            ("git.png", self.tr("Git mods")),
+            ("ludeon_icon.png", self.tr("Core and DLC")),
+        ):
+            button = QToolButton()
+            button.setObjectName("mo2SourceFilter")
+            button.setCheckable(True)
+            button.setIcon(
+                QIcon(str(AppInfo().theme_data_folder / "default-icons" / source))
+            )
+            button.setIconSize(QSize(16, 16))
+            button.setToolTip(self.tr("Show only: {what}").format(what=tooltip))
+            button.toggled.connect(lambda *_: self.apply_filter())
+            self.source_buttons[source] = button
+            search_row.addWidget(button)
+        search_row.addSpacing(6)
         self.add_separator_button = QPushButton(self.tr("Add separator"))
         self.add_separator_button.clicked.connect(lambda: self.add_separator())
         search_row.addWidget(self.add_separator_button)
@@ -791,25 +813,45 @@ class LibraryPanel(QWidget):
     # Search
     # ------------------------------------------------------------------
 
-    def apply_filter(self, text: str) -> None:
+    def apply_filter(self, text: str | None = None) -> None:
+        """Apply the search box and the source (flag) filter buttons."""
+        if text is None:
+            text = self.search.text()
         pattern = text.strip().lower()
+        sources = self._active_sources()
+        filtering = bool(pattern) or bool(sources)
         root = self.tree.invisibleRootItem()
         for i in range(root.childCount()):
             top = _at(root, i)
             if top.data(0, KIND_ROLE) == KIND_SEP:
                 any_visible = False
+                sep_match = bool(pattern) and pattern in top.text(0).lower()
                 for j in range(top.childCount()):
                     child = _at(top, j)
-                    visible = self._matches(child, pattern)
+                    visible = self._source_ok(child, sources) and (
+                        sep_match or self._matches(child, pattern)
+                    )
                     child.setHidden(not visible)
                     any_visible = any_visible or visible
-                sep_match = bool(pattern) and pattern in top.text(0).lower()
-                if sep_match:
-                    for j in range(top.childCount()):
-                        _at(top, j).setHidden(False)
-                top.setHidden(bool(pattern) and not (any_visible or sep_match))
+                top.setHidden(filtering and not any_visible)
             else:
-                top.setHidden(not self._matches(top, pattern))
+                top.setHidden(
+                    not (self._source_ok(top, sources) and self._matches(top, pattern))
+                )
+
+    def _active_sources(self) -> set[str]:
+        return {
+            source
+            for source, button in self.source_buttons.items()
+            if button.isChecked()
+        }
+
+    @staticmethod
+    def _source_ok(item: QTreeWidgetItem, sources: set[str]) -> bool:
+        if not sources:
+            return True
+        flags = item.data(COL_FLAGS, KEY_ROLE)
+        return isinstance(flags, str) and flags.split("|", 1)[0] in sources
 
     def _matches(self, item: QTreeWidgetItem, pattern: str) -> bool:
         if not pattern:

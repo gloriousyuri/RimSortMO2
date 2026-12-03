@@ -160,9 +160,14 @@ class MainWindowController(QObject):
 
     # @Slot() # TODO: fix @slot() related MYPY errors once bug is fixed in https://bugreports.qt.io/browse/PYSIDE-2942
     def on_button_animation(self, button: QPushButton) -> None:
-        button.setObjectName(
-            "%s" % ("" if button.objectName() == "indicator" else "indicator")
-        )
+        if button.property("mo2Toolbar"):
+            # MO2 toolbar buttons keep their object name (it carries their
+            # style); blink with a property instead
+            button.setProperty("indicatorOn", not button.property("indicatorOn"))
+        else:
+            button.setObjectName(
+                "%s" % ("" if button.objectName() == "indicator" else "indicator")
+            )
         button.style().unpolish(button)
         button.style().polish(button)
 

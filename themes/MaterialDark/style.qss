@@ -1329,7 +1329,25 @@ QHeaderView::section, QHeaderView#mo2ColumnHeader::section {
     padding: 2px 6px;
 }
 QPushButton#mo2ToolbarButton {
-    padding: 4px 8px;
+    min-width: 30px;
+    max-width: 30px;
+    min-height: 30px;
+    max-height: 30px;
+}
+QPushButton#mo2ToolbarButton, QToolButton#mo2InstanceButton {
+    background-color: #2a2a2a;
+    border: 1px solid #3a3a3a;
+    border-radius: 4px;
+    padding: 0px;
+}
+QToolButton#mo2InstanceButton {
+    padding: 0px 10px;
+}
+QPushButton#mo2ToolbarButton:hover, QToolButton#mo2InstanceButton:hover {
+    background-color: #353535;
+}
+QPushButton#mo2ToolbarButton:pressed, QToolButton#mo2InstanceButton:pressed {
+    background-color: #1f1f1f;
 }
 QPushButton#mo2RunButton {
     background-color: #2a2a2a;
@@ -1373,4 +1391,21 @@ QPushButton[saveState="unsaved"] {
 QPushButton[saveState="saved"] {
     border: 1px solid #4caf50;
     color: #81c784;
+}
+QPushButton#mo2ToolbarButton[indicatorOn="true"] {
+    border: 1px solid #42a5f5;
+    background-color: #1a4f80;
+}
+QToolButton#mo2SourceFilter {
+    background-color: #2a2a2a;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    padding: 2px;
+}
+QToolButton#mo2SourceFilter:hover {
+    background-color: #353535;
+}
+QToolButton#mo2SourceFilter:checked {
+    background-color: #1a4f80;
+    border: 1px solid #42a5f5;
 }
