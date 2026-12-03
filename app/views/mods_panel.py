@@ -450,6 +450,11 @@ class ModListItemInner(QWidget):
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
         layout.setSpacing(4)
+        # Never let the name set a minimum width; it is elided to fit instead
+        self.main_label.setMinimumWidth(0)
+        self.main_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         layout.addWidget(self.compact_checkbox)
         layout.addWidget(self.main_label, 1)
         layout.addWidget(self.mod_tags_label)
@@ -462,6 +467,8 @@ class ModListItemInner(QWidget):
             return
         self.flags_box.setFixedWidth(max(0, flags_width))
         self.index_label.setFixedWidth(max(0, index_width - 4))
+        # Re-elide the name for the new room
+        self.resizeEvent(QResizeEvent(self.size(), self.size()))
 
     def set_overridden(self, overridden: bool) -> None:
         """Italic when another mod overrides some of this mod's files."""
@@ -691,8 +698,25 @@ class ModListItemInner(QWidget):
         :param icon_count: int, the number of icons to consider for width calculation. If -1, icon count will be calculated
         """
         if self.compact:
-            # The label stretches between fixed columns; just elide to fit
-            name_width = max(0, self.main_label.width())
+            # Work out the room left between the fixed columns. The label's own
+            # width can't be used: a QLabel won't shrink below its current
+            # text, which pushed the flags and index past the row's edge.
+            layout = self.main_item_layout
+            margins = layout.contentsMargins()
+            used = (
+                self.compact_checkbox.sizeHint().width()
+                + self.flags_box.width()
+                + self.index_label.width()
+                + (
+                    self.mod_tags_label.width()
+                    if self.mod_tags_label.isVisible()
+                    else 0
+                )
+                + layout.spacing() * 4
+                + margins.left()
+                + margins.right()
+            )
+            name_width = max(0, self.width() - used)
             self.main_label.setText(
                 self.font_metrics.elidedText(
                     self.list_item_name, Qt.TextElideMode.ElideRight, name_width
