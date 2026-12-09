@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 from PySide6.QtCore import QByteArray, QSize, Qt, QTimer
-from PySide6.QtGui import QIcon, QStandardItemModel
+from PySide6.QtGui import QAction, QIcon, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractButton,
     QHBoxLayout,
@@ -31,8 +31,15 @@ from PySide6.QtWidgets import (
 
 from app.utils.app_info import AppInfo
 from app.utils.event_bus import EventBus
+from app.views.broken_mod_finder import open_broken_mod_finder
+from app.views.conflicts_panel import ConflictsPanel
 from app.views.loading_overlay import LoadingOverlay
 from app.views.mo2_icons import line_icon
+from app.views.zip_install_dialog import (
+    install_from_zips,
+    pick_zips,
+    update_from_folder,
+)
 
 if TYPE_CHECKING:
     from app.models.settings import Settings
@@ -299,12 +306,76 @@ def apply_mo2_layout(window: MainWindow) -> None:
     save_reset.timeout.connect(_after_saved)
     content.set_save_state = set_save_state  # type: ignore[attr-defined]
 
+    # Warning navigator: previous / next warned mod in the load order
+    for text, step, tip in (
+        ("\u25c0", -1, window.tr("Previous mod with a warning")),
+        ("\u25b6", 1, window.tr("Next mod with a warning")),
+    ):
+        arrow = QToolButton()
+        arrow.setObjectName("mo2WarningArrow")
+        arrow.setText(text)
+        arrow.setToolTip(tip)
+        arrow.setAutoRaise(True)
+        arrow.clicked.connect(lambda _=False, s=step: mods_panel.jump_to_warning(s))
+        mods_panel.warnings_layout.addWidget(arrow, 0)
+
+    # Zip install / update (MO2 build replaces RimSort's single-zip extract)
+    content.zip_installer_hook = lambda paths: install_from_zips(window, paths)  # type: ignore[attr-defined]
+    content.zip_picker_hook = lambda: pick_zips(window)  # type: ignore[attr-defined]
+    download_menu = next(
+        (
+            m
+            for a in window.menuBar().actions()
+            if isinstance(m := a.menu(), QMenu)
+            and any(act is window.menu_bar.add_zip_mod_action for act in m.actions())
+        ),
+        None,
+    )
+    if download_menu is not None:
+        update_action = QAction(window.tr("Update Mods From Folder"), download_menu)
+        update_action.triggered.connect(lambda: update_from_folder(window))
+        choose_action = QAction(window.tr("Choose Update Folder..."), download_menu)
+        choose_action.triggered.connect(lambda: update_from_folder(window, True))
+        actions = download_menu.actions()
+        index = actions.index(window.menu_bar.add_zip_mod_action)
+        before = actions[index + 1] if index + 1 < len(actions) else None
+        download_menu.insertAction(before, update_action)  # type: ignore[arg-type]
+        download_menu.insertAction(before, choose_action)  # type: ignore[arg-type]
+    mods_panel.library_panel.tree.zips_dropped.connect(
+        lambda paths: install_from_zips(window, paths)
+    )
+
+    # Find the broken mod: File menu and the library's All mods menu
+    menus = [m for a in window.menuBar().actions() if isinstance(m := a.menu(), QMenu)]
+    if menus:
+        file_menu = menus[0]
+        file_menu.addSeparator()
+        file_menu.addAction(
+            window.tr("Find the broken mod..."),
+            lambda: open_broken_mod_finder(window),
+        )
+    mods_panel.library_panel.find_broken_requested.connect(
+        lambda: open_broken_mod_finder(window)
+    )
+
     # 4. Library on the left, Load order / Mod info tabs on the right
     right_tabs = QTabWidget()
     right_tabs.setObjectName("mo2RightTabs")
     right_tabs.setDocumentMode(True)
     right_tabs.addTab(mods_panel.active_container, window.tr("Load order"))
     right_tabs.addTab(content.mod_info_container, window.tr("Mod info"))
+    conflicts = ConflictsPanel(
+        mods_panel.override_highlighter, mods_panel.metadata_controller
+    )
+    library = mods_panel.library_panel
+
+    def _select_mod(uuid: str) -> None:
+        library.highlight(uuid)
+        library._show_mod_info(uuid)
+
+    conflicts.select_mod_requested.connect(_select_mod)
+    right_tabs.addTab(conflicts, window.tr("Conflicts"))
+    window.mo2_conflicts = conflicts  # type: ignore[attr-defined]
     window.mo2_right_tabs = right_tabs  # type: ignore[attr-defined]
 
     splitter: QSplitter = content.main_splitter

@@ -4673,6 +4673,33 @@ class ModsPanel(QWidget):
         aml.parked_anchors = dict(parked)
         return new_active, new_inactive
 
+    def jump_to_warning(self, step: int) -> None:
+        """Select the previous (-1) or next (+1) mod with a warning or error."""
+        aml = self.active_mods_list
+        rows: list[int] = []
+        for row in range(aml.count()):
+            item = aml.item(row)
+            if item is None or item.isHidden():
+                continue
+            data = item.data(Qt.ItemDataRole.UserRole)
+            if data is None or getattr(data, "is_divider", False):
+                continue
+            if data["path"] in aml.parked_uuids:
+                continue
+            if data["warnings"] or data["errors"]:
+                rows.append(row)
+        if not rows:
+            return
+        current = aml.currentRow()
+        if step > 0:
+            target = next((r for r in rows if r > current), rows[0])
+        else:
+            target = next((r for r in reversed(rows) if r < current), rows[-1])
+        aml.setCurrentRow(target)
+        aml.scrollToItem(
+            aml.item(target), QAbstractItemView.ScrollHint.PositionAtCenter
+        )
+
     def _show_library(self) -> None:
         self.left_stack.setCurrentWidget(self.library_panel)
         self.library_panel.schedule_refresh()

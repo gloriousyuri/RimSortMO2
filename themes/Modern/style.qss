@@ -1323,3 +1323,13 @@ QPushButton[saveState="saved"] {
     border: 1px solid #4caf50;
     color: #81c784;
 }
+QTreeWidget#mo2ConflictsTable {
+    color: #d6e0f3;
+    show-decoration-selected: 1;
+    background-color: #101820;
+    border-style: solid;
+    border-color: #3b4a64;
+    border-width: 1px;
+    border-radius: 3px;
+    padding-right: 5px;
+}

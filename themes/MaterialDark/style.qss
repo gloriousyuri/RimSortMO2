@@ -1409,3 +1409,18 @@ QToolButton#mo2SourceFilter:checked {
     background-color: #1a4f80;
     border: 1px solid #42a5f5;
 }
+QTreeWidget#mo2ConflictsTable {
+    color: #e0e0e0;
+    show-decoration-selected: 1;
+    background-color: #1c1c1c;
+    border-style: solid;
+    border-color: #383838;
+    border-width: 1px;
+    border-radius: 3px;
+    padding-right: 5px;
+}
+
+QTreeWidget#mo2ConflictsTable {
+    background-color: #212121;
+    alternate-background-color: #262626;
+}

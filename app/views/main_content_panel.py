@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import shutil
@@ -8,6 +9,7 @@ import traceback
 import webbrowser
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, Literal, cast, overload
@@ -1986,6 +1988,7 @@ class MainContent(QObject):
         set_state = getattr(self, "set_save_state", None)
         if set_state is not None:
             set_state("saving")
+        self._backup_mods_config()
         saved = False
         try:
             saved = self._do_save_inner(for_launch=for_launch)
@@ -1996,6 +1999,32 @@ class MainContent(QObject):
                     set_state("saved")
                 else:
                     EventBus().do_save_button_animation_start.emit()
+
+    def _backup_mods_config(self, keep: int = 20) -> None:
+        """
+        Copy ModsConfig.xml aside before it is overwritten.
+
+        Mod List History already keeps the lists; this keeps the game's own
+        file too, as a plain safety net (newest ``keep`` copies).
+        """
+        try:
+            instance = self.settings.instances[self.settings.current_instance]
+            source = Path(instance.config_folder) / "ModsConfig.xml"
+            if not source.is_file():
+                return
+            folder = (
+                Path(AppInfo().app_storage_folder)
+                / "modsconfig_backups"
+                / self.settings.current_instance
+            )
+            folder.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().astimezone().strftime("%Y%m%d_%H%M%S")
+            shutil.copy2(source, folder / f"ModsConfig_{stamp}.xml")
+            backups = sorted(folder.glob("ModsConfig_*.xml"))
+            for old in backups[:-keep]:
+                old.unlink(missing_ok=True)
+        except Exception as e:
+            logger.warning(f"Could not back up ModsConfig.xml: {e}")
 
     def _do_save_inner(self, *, for_launch: bool = False) -> bool:
         """Return whether the proposed list was written to ModsConfig.xml."""
@@ -2900,6 +2929,11 @@ class MainContent(QObject):
                 self.mod_info_panel.info_panel_frame.show()
                 self.disable_enable_widgets_signal.emit(True)
         elif answer == "Select from local":
+            picker = getattr(self, "zip_picker_hook", None)
+            if picker is not None:
+                # MO2 build: several zips at once
+                picker()
+                return
             file_path = dialogue.show_dialogue_file(
                 mode="open",
                 caption="Choose Zip File",
@@ -2910,6 +2944,17 @@ class MainContent(QObject):
                 self._extract_zip_file(file_path)
 
     def _extract_zip_file(self, file_path: str, delete: bool = False) -> None:
+        # MO2 build: match by package id, swap whole folders with a backup
+        installer = getattr(self, "zip_installer_hook", None)
+        if installer is not None and file_path and os.path.isfile(file_path):
+            installer([file_path])
+            if delete:
+                with contextlib.suppress(OSError):
+                    os.remove(file_path)
+            return
+        self._extract_zip_file_classic(file_path, delete)
+
+    def _extract_zip_file_classic(self, file_path: str, delete: bool = False) -> None:
         logger.info(f"Selected path: {file_path}")
         if not file_path:
             logger.debug("USER ACTION: cancelled selection!")

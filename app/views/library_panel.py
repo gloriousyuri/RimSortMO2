@@ -196,6 +196,8 @@ class LibraryTree(QTreeWidget):
     """Tree with separators as top-level groups and mods as leaves."""
 
     layout_changed_signal = Signal()
+    # Mod zips dragged onto the library from Explorer
+    zips_dropped = Signal(list)
 
     def __init__(self) -> None:
         super().__init__()
@@ -235,7 +237,34 @@ class LibraryTree(QTreeWidget):
             self.invisibleRootItem().flags() | Qt.ItemFlag.ItemIsDropEnabled
         )
 
+    def _zip_paths(self, event: Any) -> list[str]:
+        mime = event.mimeData()
+        if not mime.hasUrls():
+            return []
+        return [
+            url.toLocalFile()
+            for url in mime.urls()
+            if url.isLocalFile() and url.toLocalFile().lower().endswith(".zip")
+        ]
+
+    def dragEnterEvent(self, event: Any) -> None:
+        if self._zip_paths(event):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event: Any) -> None:
+        if self._zip_paths(event):
+            event.acceptProposedAction()
+            return
+        super().dragMoveEvent(event)
+
     def dropEvent(self, event: QDropEvent) -> None:
+        zips = self._zip_paths(event)
+        if zips:
+            event.acceptProposedAction()
+            self.zips_dropped.emit(zips)
+            return
         super().dropEvent(event)
         self.normalize()
         self.layout_changed_signal.emit()
@@ -293,6 +322,8 @@ class LibraryPanel(QWidget):
     rescan_overrides_requested = Signal()
     # Ticked in the library while disabled in place in the load order
     unpark_requested = Signal(str)
+    # "All mods > Find the broken mod..."
+    find_broken_requested = Signal()
 
     def __init__(
         self,
@@ -944,6 +975,27 @@ class LibraryPanel(QWidget):
                 top.setExpanded(expanded)
         self._schedule_save()
 
+    def separator_names(self) -> list[str]:
+        root = self.tree.invisibleRootItem()
+        return [
+            child.text(0)
+            for i in range(root.childCount())
+            if (child := root.child(i)) is not None
+            and child.data(0, KIND_ROLE) == KIND_SEP
+        ]
+
+    def mods_in_separator(self, name: str) -> list[str]:
+        root = self.tree.invisibleRootItem()
+        for i in range(root.childCount()):
+            child = root.child(i)
+            if (
+                child is not None
+                and child.data(0, KIND_ROLE) == KIND_SEP
+                and child.text(0) == name
+            ):
+                return self._mods_in(child)
+        return []
+
     def _visible_mod_uuids(self) -> list[str]:
         """Mods not hidden by the search box."""
         result: list[str] = []
@@ -990,6 +1042,11 @@ class LibraryPanel(QWidget):
             all_menu,
             self.tr("Rescan overrides"),
             self.rescan_overrides_requested.emit,
+        )
+        add(
+            all_menu,
+            self.tr("Find the broken mod..."),
+            self.find_broken_requested.emit,
         )
         selected_mods = self._selected_mod_uuids()
         if selected_mods:

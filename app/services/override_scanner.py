@@ -191,3 +191,38 @@ def compute_overrides(
                     if len(examples) < max_examples:
                         examples.append(key)
     return dict(result)
+
+
+def find_asset_file(
+    mod_path: Path,
+    key: str,
+    game_version: tuple[int, int] | None,
+    active_ids: set[str],
+) -> Path | None:
+    """
+    The file a mod actually supplies for an asset key, or None.
+
+    Later load folders win, like in the game. Names are matched without
+    regard to case, and any of the known asset extensions is accepted.
+    """
+    parts = key.split("/")
+    for folder in reversed(load_folders(mod_path, game_version, active_ids)):
+        current: Path | None = folder
+        for part in parts[:-1]:
+            current = _children_ci(current).get(part.lower()) if current else None
+            if current is None:
+                break
+        if current is None:
+            continue
+        try:
+            for entry in os.scandir(current):
+                stem, ext = os.path.splitext(entry.name)
+                if (
+                    entry.is_file()
+                    and stem.lower() == parts[-1]
+                    and ext.lower() in ASSET_EXTENSIONS
+                ):
+                    return Path(entry.path)
+        except OSError:
+            continue
+    return None

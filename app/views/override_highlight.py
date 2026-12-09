@@ -176,6 +176,8 @@ class OverrideHighlighter(QObject):
     """Connects the scanner to the library tree and the load order list."""
 
     _scan_finished = Signal(int, object, object)
+    # Focus or scan results changed (for the Conflicts tab)
+    changed = Signal()
 
     def __init__(
         self,
@@ -199,6 +201,9 @@ class OverrideHighlighter(QObject):
         # Folders whose cached asset list was confirmed this session; they are
         # not re-checked on every tick (only after a refresh or a rescan)
         self._confirmed_folders: set[str] = set()
+        self.mod_assets: dict[str, frozenset[str]] = {}
+        self.game_version: tuple[int, int] | None = None
+        self.active_ids: set[str] = set()
         EventBus().refresh_started.connect(self._confirmed_folders.clear)
         updated = getattr(metadata_controller, "mod_metadata_updated_signal", None)
         if updated is not None and hasattr(updated, "connect"):
@@ -334,6 +339,7 @@ class OverrideHighlighter(QObject):
             for other in info.loses:
                 colors[other] = LOSE_COLOR
         self._colors = colors
+        self.changed.emit()
         self.tree.viewport().update()
         self.active_list.viewport().update()
         self._update_markers()
@@ -509,19 +515,25 @@ class OverrideHighlighter(QObject):
                 merged_sigs = {**known_sigs, **new_sigs}
                 self._write_cache(merged_assets, merged_sigs)
             self._scan_finished.emit(
-                generation, overrides, (new_assets, new_sigs, confirmed)
+                generation,
+                overrides,
+                (new_assets, new_sigs, confirmed, assets, game_version, active_ids),
             )
 
         threading.Thread(target=work, name="override-scan", daemon=True).start()
 
     def _on_scan_finished(self, generation: int, overrides: Any, cache: Any) -> None:
-        new_assets, new_sigs, confirmed = cache
+        new_assets, new_sigs, confirmed, mod_assets, game_version, active_ids = cache
         self._confirmed_folders.update(confirmed)
         self._assets.update(new_assets)
         self._signatures.update(new_sigs)
         if generation != self._generation:
             return
         self.overrides = overrides
+        # Kept for the Conflicts tab: asset keys per mod and the scan context
+        self.mod_assets = mod_assets
+        self.game_version = game_version
+        self.active_ids = active_ids
         set_overridden = getattr(self.active_list, "set_overridden_uuids", None)
         if set_overridden is not None:
             set_overridden({uuid for uuid, info in overrides.items() if info.loses})

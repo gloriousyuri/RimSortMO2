@@ -50,3 +50,14 @@ def test_later_mod_wins() -> None:
     assert result["b"].wins == {"a": 1}
     assert result["b"].loses == {"c": 1}
     assert "d" not in result
+
+
+def test_find_asset_file_prefers_later_folder(tmp_path: Path) -> None:
+    from app.services.override_scanner import find_asset_file
+
+    mod = tmp_path / "Mod"
+    _touch(mod / "Textures" / "Things" / "Gun.png")
+    _touch(mod / "1.6" / "Textures" / "things" / "GUN.png")
+    found = find_asset_file(mod, "textures/things/gun", (1, 6), set())
+    assert found == mod / "1.6" / "Textures" / "things" / "GUN.png"
+    assert find_asset_file(mod, "textures/things/none", (1, 6), set()) is None
