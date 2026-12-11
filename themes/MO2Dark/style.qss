@@ -1424,3 +1424,17 @@ QTreeWidget#mo2ConflictsTable {
     background-color: #323232;
     alternate-background-color: #383838;
 }
+QTreeWidget#mo2ProvidersTree, QTreeWidget#mo2ModSettingsTree {
+    color: #dcdcdc;
+    show-decoration-selected: 1;
+    background-color: #2b2b2b;
+    border-style: solid;
+    border-color: #4a4a4a;
+    border-width: 1px;
+    border-radius: 3px;
+    padding-right: 5px;
+}
+QTreeWidget#mo2ProvidersTree, QTreeWidget#mo2ModSettingsTree {
+    background-color: #323232;
+    alternate-background-color: #383838;
+}

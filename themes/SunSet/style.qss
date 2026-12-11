@@ -1244,3 +1244,13 @@ QTreeWidget#mo2ConflictsTable {
     border-radius: 3px;
     padding-right: 5px;
 }
+QTreeWidget#mo2ProvidersTree, QTreeWidget#mo2ModSettingsTree {
+    color: #ffffff;
+    show-decoration-selected: 1;
+    background-color: #2e1a1a;
+    border-style: solid;
+    border-color: #4a3a3a;
+    border-width: 1px;
+    border-radius: 3px;
+    padding-right: 5px;
+}

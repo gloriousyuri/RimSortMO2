@@ -22,6 +22,7 @@ from app.services import zip_installer
 from app.services.zip_installer import InstalledMod, ZipAction, ZipMod
 from app.utils.app_info import AppInfo
 from app.views import dialogue
+from app.views.install_finish import finish_installs
 
 
 class ZipInstallDialog(QDialog):
@@ -93,7 +94,7 @@ class ZipInstallDialog(QDialog):
         return result
 
 
-def _installed_mods(metadata_controller: Any) -> list[InstalledMod]:
+def installed_mods(metadata_controller: Any) -> list[InstalledMod]:
     installed: list[InstalledMod] = []
     for uuid, mod in metadata_controller.mods_metadata.items():
         if not isinstance(mod, AboutXmlMod) or not mod.package_id:
@@ -114,7 +115,7 @@ def _installed_mods(metadata_controller: Any) -> list[InstalledMod]:
 
 
 def run_zip_install(window: Any, zip_mods: list[ZipMod]) -> None:
-    """Show the plan, carry out what the user ticks, then refresh."""
+    """Show the plan, carry out what the user ticks, then update those rows."""
     content = window.main_content_panel
     if not zip_mods:
         dialogue.show_warning(
@@ -125,22 +126,27 @@ def run_zip_install(window: Any, zip_mods: list[ZipMod]) -> None:
     settings = content.settings
     mods_dir = Path(settings.instances[settings.current_instance].local_folder)
     actions = zip_installer.plan(
-        zip_mods, _installed_mods(content.mods_panel.metadata_controller)
+        zip_mods, installed_mods(content.mods_panel.metadata_controller)
     )
     dialog = ZipInstallDialog(window, actions)
     if dialog.exec() != QDialog.DialogCode.Accepted:
         return
     done: list[str] = []
     failed: list[str] = []
+    updated: list[Path] = []
+    created: list[Path] = []
     for action in dialog.chosen():
         try:
-            zip_installer.apply(action, mods_dir)
+            folder = zip_installer.apply(action, mods_dir)
             done.append(action.zip_mod.name)
+            if action.kind == "update":
+                updated.append(folder)
+            else:
+                created.append(folder)
         except Exception as e:
             logger.exception(f"Zip install failed for {action.zip_mod.name}")
             failed.append(f"{action.zip_mod.name}: {e}")
-    if done or failed:
-        content._do_refresh()
+    finish_installs(window, mods_dir, updated, created)
     if failed:
         dialogue.show_warning(
             title=window.tr("Some mods were not installed"),

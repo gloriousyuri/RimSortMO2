@@ -687,15 +687,27 @@ class MetadataController(QObject):
 
     @Slot(str, str)
     def process_creation(self, data_source: str, mod_path: str) -> None:
-        """Parse a single mod and add it to metadata. Emits mod_created_signal."""
+        """Parse a single mod and add it to metadata. Emits mod_created_signal.
+
+        A path that is already known (for example created by an installer and
+        then reported again by the file watcher) is treated as an update.
+        """
+        already_known = mod_path in self.mods_metadata
         if self._parse_single_mod(mod_path):
             self._invalidate_caches()
-            self.mod_created_signal.emit(mod_path)
+            if already_known:
+                self.mod_metadata_updated_signal.emit(mod_path)
+            else:
+                self.mod_created_signal.emit(mod_path)
 
     @Slot(str, str)
     def process_deletion(self, data_source: str, mod_path: str) -> None:
         """Remove a mod from metadata and aux DB. Emits mod_deleted_signal."""
         if mod_path not in self.mods_metadata:
+            return
+        if Path(mod_path).is_dir() and (Path(mod_path) / "About").is_dir():
+            # Folder swapped back in (update with backup); not a deletion
+            self.process_update(data_source, mod_path)
             return
         self.metadata_mediator.mods_metadata.pop(mod_path, None)
         with self.metadata_db_controller.Session() as session:

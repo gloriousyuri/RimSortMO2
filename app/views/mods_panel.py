@@ -3366,6 +3366,9 @@ class ModListWidget(QListWidget):
         # already loaded. Each item index corresponds to a UUID index.
         for idx in range(first, last + 1):
             item = self.item(idx)
+            if item is None:
+                # Removed again before this queued handler ran
+                continue
             if not isinstance(item, CustomListWidgetItem):
                 # Convert to CustomListWidgetItem; PySide6 6.12 dropped the
                 # QListWidgetItem copy constructor, so copy roles and flags.
@@ -5586,6 +5589,9 @@ class ModsPanel(QWidget):
         self.signal_clear_search(list_type=list_type)
 
     def on_mod_created(self, uuid: str) -> None:
+        if uuid in self.active_mods_list.paths or uuid in self.inactive_mods_list.paths:
+            self.on_mod_metadata_updated(uuid)
+            return
         self.inactive_mods_list.append_new_item(uuid)
 
     def on_mod_deleted(self, uuid: str) -> None:

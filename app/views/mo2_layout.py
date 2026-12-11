@@ -35,6 +35,8 @@ from app.views.broken_mod_finder import open_broken_mod_finder
 from app.views.conflicts_panel import ConflictsPanel
 from app.views.loading_overlay import LoadingOverlay
 from app.views.mo2_icons import line_icon
+from app.views.mod_settings_panel import ModSettingsPanel
+from app.views.providers_panel import ProvidersPanel
 from app.views.zip_install_dialog import (
     install_from_zips,
     pick_zips,
@@ -331,6 +333,11 @@ def apply_mo2_layout(window: MainWindow) -> None:
         ),
         None,
     )
+    # Git mods are handled by the Providers tab now
+    for name in ("add_git_mod_action", "update_git_mods_action", "github_mods_action"):
+        redundant = getattr(window.menu_bar, name, None)
+        if isinstance(redundant, QAction):
+            redundant.setVisible(False)
     if download_menu is not None:
         update_action = QAction(window.tr("Update Mods From Folder"), download_menu)
         update_action.triggered.connect(lambda: update_from_folder(window))
@@ -376,6 +383,12 @@ def apply_mo2_layout(window: MainWindow) -> None:
     conflicts.select_mod_requested.connect(_select_mod)
     right_tabs.addTab(conflicts, window.tr("Conflicts"))
     window.mo2_conflicts = conflicts  # type: ignore[attr-defined]
+    providers = ProvidersPanel(window)
+    right_tabs.addTab(providers, window.tr("Providers"))
+    window.mo2_providers = providers  # type: ignore[attr-defined]
+    mod_settings = ModSettingsPanel(window)
+    right_tabs.addTab(mod_settings, window.tr("Mod settings"))
+    window.mo2_mod_settings = mod_settings  # type: ignore[attr-defined]
     window.mo2_right_tabs = right_tabs  # type: ignore[attr-defined]
 
     splitter: QSplitter = content.main_splitter
