@@ -126,7 +126,13 @@ class WorkshopModUpdaterPanel(BaseModsPanel):
 
             # Add each eligible mod as a row in the table
             for uuid, metadata in self.eligible_metadata:
-                mod_info = ModInfo.from_metadata(uuid, metadata)
+                # One broken mod (e.g. a half-downloaded Workshop folder with
+                # no About.xml) must not empty the whole list
+                try:
+                    mod_info = ModInfo.from_metadata(uuid, metadata)
+                except Exception as e:
+                    logger.warning(f"Skipping update row for {uuid}: {e}")
+                    continue
                 self._add_mod_row(mod_info)
         except Exception as e:
             logger.error(f"Error populating table from metadata: {e}")

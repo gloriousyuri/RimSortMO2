@@ -14,6 +14,7 @@ import json
 import os
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -194,7 +195,6 @@ class OverrideHighlighter(QObject):
         self.focus: str | None = None
         self.overrides: dict[str, OverrideInfo] = {}
         self._colors: dict[str, QColor] = {}
-        self._assets: dict[str, frozenset[str]] = {}
         self._signatures: dict[str, list[Any]] = {}
         self._generation = 0
         self._cache_loaded = False
@@ -397,13 +397,29 @@ class OverrideHighlighter(QObject):
             data = json.loads(self._cache_path().read_text(encoding="utf-8"))
             if data.get("version") != CACHE_VERSION:
                 return
+            # Only the signatures stay in memory; asset lists are read from
+            # the cache file by the scan thread when it needs them
             for path, entry in data.get("mods", {}).items():
                 self._signatures[path] = entry["sig"]
-                self._assets[path] = frozenset(entry["assets"])
         except FileNotFoundError:
             pass
         except Exception as e:
             logger.warning(f"Override cache unreadable, rescanning: {e}")
+
+    def _read_cached_assets(self) -> dict[str, frozenset[str]]:
+        try:
+            data = json.loads(self._cache_path().read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except Exception as e:
+            logger.warning(f"Override cache unreadable, rescanning: {e}")
+            return {}
+        if data.get("version") != CACHE_VERSION:
+            return {}
+        return {
+            path: frozenset(entry["assets"])
+            for path, entry in data.get("mods", {}).items()
+        }
 
     def _write_cache(
         self, assets: dict[str, frozenset[str]], signatures: dict[str, list[Any]]
@@ -432,7 +448,6 @@ class OverrideHighlighter(QObject):
     def clear_cache(self) -> None:
         """Forget all scanned asset lists and scan again."""
         self._confirmed_folders.clear()
-        self._assets.clear()
         self._signatures.clear()
         try:
             self._cache_path().unlink(missing_ok=True)
@@ -466,7 +481,6 @@ class OverrideHighlighter(QObject):
             game_version = None
         self._generation += 1
         generation = self._generation
-        known_assets = dict(self._assets)
         known_sigs = dict(self._signatures)
         confirmed = set(self._confirmed_folders)
 
@@ -474,6 +488,7 @@ class OverrideHighlighter(QObject):
             # Asset lists are cached per load folder: which folders a mod
             # loads can change with the active mods (LoadFolders.xml), the
             # folder contents only change when files change.
+            known_assets = self._read_cached_assets()
             new_assets: dict[str, frozenset[str]] = {}
             new_sigs: dict[str, list[Any]] = {}
             assets: dict[str, frozenset[str]] = {}
@@ -514,18 +529,24 @@ class OverrideHighlighter(QObject):
                 merged_assets = {**known_assets, **new_assets}
                 merged_sigs = {**known_sigs, **new_sigs}
                 self._write_cache(merged_assets, merged_sigs)
+            # The Conflicts tab only needs files that more than one mod has
+            counts = Counter(key for found in assets.values() for key in found)
+            shared = {key for key, count in counts.items() if count > 1}
+            conflict_assets = {
+                uuid: frozenset(found & shared) for uuid, found in assets.items()
+            }
+            del counts, shared, assets, known_assets
             self._scan_finished.emit(
                 generation,
                 overrides,
-                (new_assets, new_sigs, confirmed, assets, game_version, active_ids),
+                (new_sigs, confirmed, conflict_assets, game_version, active_ids),
             )
 
         threading.Thread(target=work, name="override-scan", daemon=True).start()
 
     def _on_scan_finished(self, generation: int, overrides: Any, cache: Any) -> None:
-        new_assets, new_sigs, confirmed, mod_assets, game_version, active_ids = cache
+        new_sigs, confirmed, mod_assets, game_version, active_ids = cache
         self._confirmed_folders.update(confirmed)
-        self._assets.update(new_assets)
         self._signatures.update(new_sigs)
         if generation != self._generation:
             return

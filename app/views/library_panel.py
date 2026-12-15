@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from loguru import logger
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QItemSelectionModel, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QBrush,
@@ -406,6 +406,18 @@ class LibraryPanel(QWidget):
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(500)
         self._save_timer.timeout.connect(self.save)
+
+        # Qt forgets a row's column span whenever the row is moved, which
+        # left separator titles out of line until a restart
+        self._span_timer = QTimer(self)
+        self._span_timer.setSingleShot(True)
+        self._span_timer.setInterval(0)
+        self._span_timer.timeout.connect(self._respan_separators)
+        tree_model = self.tree.model()
+        tree_model.rowsInserted.connect(self._span_timer.start)
+        tree_model.rowsMoved.connect(self._span_timer.start)
+        tree_model.layoutChanged.connect(self._span_timer.start)
+        tree_model.modelReset.connect(self._span_timer.start)
 
         self.tree.itemChanged.connect(self._on_item_changed)
         self.tree.itemExpanded.connect(self._on_expand_changed)
@@ -1086,22 +1098,65 @@ class LibraryPanel(QWidget):
     ) -> Callable[[], None]:
         return lambda: self.send_to(uuids, separator)
 
+    def _respan_separators(self) -> None:
+        root = self.tree.invisibleRootItem()
+        for i in range(root.childCount()):
+            top = root.child(i)
+            if top is not None and top.data(0, KIND_ROLE) == KIND_SEP:
+                top.setFirstColumnSpanned(True)
+
+    def _next_visible_mod(
+        self, item: QTreeWidgetItem, moving: set[str]
+    ) -> QTreeWidgetItem | None:
+        """The mod row the selection should land on once ``item`` leaves."""
+        for step in (self.tree.itemBelow, self.tree.itemAbove):
+            cursor: QTreeWidgetItem | None = item
+            while (cursor := step(cursor)) is not None:  # type: ignore[arg-type]
+                if (
+                    cursor.data(0, KIND_ROLE) == KIND_MOD
+                    and cursor.data(0, KEY_ROLE) not in moving
+                ):
+                    return cursor
+        return None
+
     def send_to(self, uuids: list[str], separator: QTreeWidgetItem | None) -> None:
-        """Move mods to the end of a separator (or to the bottom, ungrouped)."""
+        """
+        Move mods to the end of a separator (or to the bottom, ungrouped).
+
+        The view stays where it is: no scrolling, the target separator keeps
+        its collapsed/expanded state, and the selection moves to the next mod.
+        """
         root = self.tree.invisibleRootItem()
         target = separator if separator is not None else root
-        for uuid in uuids:
-            item = self._mod_items.get(uuid)
-            if item is None:
-                continue
-            parent = item.parent() or root
-            parent.removeChild(item)
-            target.addChild(item)
-        if separator is not None:
-            separator.setExpanded(True)
-        last = self._mod_items.get(uuids[-1]) if uuids else None
-        if last is not None:
-            self.tree.scrollToItem(last)
+        moving = set(uuids)
+        scrollbar = self.tree.verticalScrollBar()
+        scroll = scrollbar.value()
+        current = self.tree.currentItem()
+        next_item = (
+            self._next_visible_mod(current, moving)
+            if current is not None and current.data(0, KEY_ROLE) in moving
+            else current
+        )
+        self._updating = True
+        try:
+            for uuid in uuids:
+                item = self._mod_items.get(uuid)
+                if item is None:
+                    continue
+                parent = item.parent() or root
+                parent.removeChild(item)
+                target.addChild(item)
+        finally:
+            self._updating = False
+        self.tree.clearSelection()
+        if next_item is not None:
+            self.tree.setCurrentItem(
+                next_item, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect
+            )
+        self._respan_separators()
+        scrollbar.setValue(scroll)
+        QTimer.singleShot(0, lambda: scrollbar.setValue(scroll))
+        self._update_positions()
         self._schedule_save()
 
     def _selected_mod_uuids(self) -> list[str]:
