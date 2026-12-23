@@ -5,6 +5,7 @@ from typing import Any
 
 from loguru import logger
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -24,12 +25,15 @@ from app.utils.app_info import AppInfo
 from app.views import dialogue
 from app.views.install_finish import finish_installs
 
+WARNING_COLOR = "#e0a030"
+
 
 class ZipInstallDialog(QDialog):
     def __init__(self, parent: QWidget, actions: list[ZipAction]) -> None:
         super().__init__(parent)
         self.setWindowTitle(self.tr("Install or update mods from zip"))
-        self.setMinimumSize(640, 360)
+        self.setObjectName("mo2ZipDialog")
+        self.setMinimumSize(820, 360)
         self.zip_actions = actions
         layout = QVBoxLayout(self)
         layout.addWidget(
@@ -40,12 +44,25 @@ class ZipInstallDialog(QDialog):
                 ).format(folder=zip_installer.BACKUP_FOLDER_NAME)
             )
         )
+        if any(action.missing for action in actions):
+            warning = QLabel(
+                self.tr(
+                    "Some zips look incomplete: the installed mod has things the "
+                    "zip does not. An update replaces the whole folder, so those "
+                    "would be gone. These are left unticked."
+                )
+            )
+            warning.setObjectName("mo2ZipWarning")
+            warning.setWordWrap(True)
+            warning.setStyleSheet(f"color: {WARNING_COLOR};")
+            layout.addWidget(warning)
         self.table = QTreeWidget()
+        self.table.setObjectName("mo2ZipTable")
         self.table.setRootIsDecorated(False)
         self.table.setColumnCount(3)
         self.table.setHeaderLabels([self.tr("Mod"), self.tr("Action"), self.tr("Zip")])
         self.table.setColumnWidth(0, 220)
-        self.table.setColumnWidth(1, 260)
+        self.table.setColumnWidth(1, 400)
         for action in actions:
             item = QTreeWidgetItem(
                 [
@@ -59,6 +76,8 @@ class ZipInstallDialog(QDialog):
                 0, Qt.CheckState.Checked if action.selected else Qt.CheckState.Unchecked
             )
             item.setToolTip(1, self._describe(action))
+            if action.missing:
+                item.setForeground(1, QColor(WARNING_COLOR))
             self.table.addTopLevelItem(item)
         layout.addWidget(self.table, 1)
         buttons = QHBoxLayout()
@@ -75,9 +94,16 @@ class ZipInstallDialog(QDialog):
         new = action.zip_mod.version or self.tr("unknown version")
         if action.kind == "update" and action.installed is not None:
             old = action.installed.version or self.tr("unknown")
-            if old == new:
-                return self.tr("Reinstall {version}").format(version=new)
-            return self.tr("Update {old} → {new}").format(old=old, new=new)
+            text = (
+                self.tr("Reinstall {version}").format(version=new)
+                if old == new
+                else self.tr("Update {old} → {new}").format(old=old, new=new)
+            )
+            if action.missing:
+                return self.tr("Zip lacks {things} ({action})").format(
+                    things=", ".join(action.missing), action=text
+                )
+            return text
         if action.kind == "steam":
             return self.tr(
                 "Installed from Steam (not replaced). Tick to add {version} as a "

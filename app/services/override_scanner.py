@@ -226,3 +226,34 @@ def find_asset_file(
         except OSError:
             continue
     return None
+
+
+def locate_assets(
+    mod_path: Path,
+    keys: frozenset[str],
+    game_version: tuple[int, int] | None,
+    active_ids: set[str],
+) -> dict[str, Path]:
+    """
+    The file a mod supplies for each of the given asset keys.
+
+    Like :func:`find_asset_file`, but walks the mod once for all keys.
+    """
+    found: dict[str, Path] = {}
+    if not keys:
+        return found
+    for folder in load_folders(mod_path, game_version, active_ids):
+        children = _children_ci(folder)
+        for asset_folder in ASSET_FOLDERS:
+            base = children.get(asset_folder.lower())
+            if base is None:
+                continue
+            for directory, _, files in os.walk(base):
+                rel_dir = os.path.relpath(directory, base).replace("\\", "/")
+                rel_dir = "" if rel_dir == "." else rel_dir.lower() + "/"
+                for name in files:
+                    stem, ext = os.path.splitext(name)
+                    key = f"{asset_folder.lower()}/{rel_dir}{stem.lower()}"
+                    if key in keys and ext.lower() in ASSET_EXTENSIONS:
+                        found[key] = Path(directory) / name
+    return found

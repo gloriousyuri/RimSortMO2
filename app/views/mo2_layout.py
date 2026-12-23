@@ -33,6 +33,7 @@ from app.utils.app_info import AppInfo
 from app.utils.event_bus import EventBus
 from app.views.broken_mod_finder import open_broken_mod_finder
 from app.views.conflicts_panel import ConflictsPanel
+from app.views.filetree_panel import FiletreePanel
 from app.views.loading_overlay import LoadingOverlay
 from app.views.mo2_icons import line_icon
 from app.views.mod_settings_panel import ModSettingsPanel
@@ -187,6 +188,50 @@ class InstanceButton(QToolButton):
         self.setText(name.strip('"') or self.tr("Instance"))
 
 
+class EvenTabBar(QTabBar):
+    """Tabs that share the full width equally, so they line up with the pane."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setUsesScrollButtons(False)
+        self.setElideMode(Qt.TextElideMode.ElideRight)
+        self.setDrawBase(False)
+
+    def tabSizeHint(self, index: int) -> QSize:
+        size = super().tabSizeHint(index)
+        parent = self.parentWidget()
+        total = parent.width() if parent is not None else self.width()
+        count = max(1, self.count())
+        # The first few tabs take the leftover pixels, so there is no gap
+        size.setWidth(total // count + (1 if index < total % count else 0))
+        return size
+
+    def minimumTabSizeHint(self, index: int) -> QSize:
+        size = super().minimumTabSizeHint(index)
+        size.setWidth(40)
+        return size
+
+
+def _zip_button(window: MainWindow) -> QToolButton:
+    """Install or update mods from zips; the arrow holds the folder options."""
+    button = QToolButton()
+    button.setObjectName("mo2ZipButton")
+    button.setIcon(line_icon("zip"))
+    button.setIconSize(QSize(20, 20))
+    button.setToolTip(window.tr("Install or update mods from zip files"))
+    button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+    button.setFixedSize(TOOLBAR_BUTTON_SIZE + 16, TOOLBAR_BUTTON_SIZE)
+    button.clicked.connect(lambda: pick_zips(window))
+    menu = QMenu(button)
+    menu.addAction(window.tr("Update from folder"), lambda: update_from_folder(window))
+    menu.addAction(
+        window.tr("Choose update folder..."),
+        lambda: update_from_folder(window, choose=True),
+    )
+    button.setMenu(menu)
+    return button
+
+
 def apply_mo2_layout(window: MainWindow) -> None:
     """Rearrange an already built MainWindow into the MO2 style layout."""
     content = window.main_content_panel
@@ -226,9 +271,11 @@ def apply_mo2_layout(window: MainWindow) -> None:
         "dependencies",
         window.tr("Check dependencies"),
     )
-    # Groups, MO2 style: refresh | list actions | checks
-    groups = (
-        (window.refresh_button,),
+    # Groups, MO2 style: refresh, zip | list actions | checks
+    zip_button = _zip_button(window)
+    window.mo2_zip_button = zip_button  # type: ignore[attr-defined]
+    groups: tuple[tuple[QAbstractButton, ...], ...] = (
+        (window.refresh_button, zip_button),
         (window.clear_button, window.restore_button),
         (mods_panel.use_this_instead_button, mods_panel.check_dependencies_button),
     )
@@ -368,6 +415,7 @@ def apply_mo2_layout(window: MainWindow) -> None:
     # 4. Library on the left, Load order / Mod info tabs on the right
     right_tabs = QTabWidget()
     right_tabs.setObjectName("mo2RightTabs")
+    right_tabs.setTabBar(EvenTabBar())
     right_tabs.setDocumentMode(True)
     right_tabs.addTab(mods_panel.active_container, window.tr("Load order"))
     right_tabs.addTab(content.mod_info_container, window.tr("Mod info"))
@@ -383,6 +431,13 @@ def apply_mo2_layout(window: MainWindow) -> None:
     conflicts.select_mod_requested.connect(_select_mod)
     right_tabs.addTab(conflicts, window.tr("Conflicts"))
     window.mo2_conflicts = conflicts  # type: ignore[attr-defined]
+    filetree = FiletreePanel(
+        mods_panel.override_highlighter, mods_panel.metadata_controller
+    )
+    for mod_list in (mods_panel.active_mods_list, mods_panel.inactive_mods_list):
+        mod_list.mod_info_signal.connect(filetree.on_mod_selected)
+    right_tabs.addTab(filetree, window.tr("Filetree"))
+    window.mo2_filetree = filetree  # type: ignore[attr-defined]
     providers = ProvidersPanel(window)
     right_tabs.addTab(providers, window.tr("Providers"))
     window.mo2_providers = providers  # type: ignore[attr-defined]

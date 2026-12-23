@@ -105,3 +105,56 @@ def test_install_new_and_unsafe_entries_skipped(tmp_path: Path) -> None:
     assert result == mods_dir / "NewMod"
     assert (result / "About" / "About.xml").exists()
     assert not (tmp_path / "evil.txt").exists()
+
+
+def _installed_tree(root: Path, names: list[str]) -> Path:
+    for name in names:
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("x")
+    return root
+
+
+def test_incomplete_zip_is_flagged_and_left_unticked(tmp_path: Path) -> None:
+    mod = _installed_tree(
+        tmp_path / "Mods" / "V",
+        [
+            "About/About.xml",
+            "1.7/Assemblies/V.dll",
+            "1.7/Defs/a.xml",
+            "Textures/a.png",
+            "Source/V.cs",
+        ],
+    )
+    installed = [InstalledMod("u", mod, "v.mod", "1", False)]
+    about = {"V/About/About.xml": _about("v.mod", "2")}
+    partial = _make_zip(tmp_path / "p.zip", {**about, "V/1.7/Defs/a.xml": "x"})
+    action = zip_installer.plan(zip_installer.inspect_zip(partial), installed)[0]
+    assert action.missing == ["Assemblies", "Textures"]
+    assert not action.selected
+
+    # Dropping Source or an old game version is a normal update
+    _installed_tree(mod, ["1.5/Defs/a.xml"])
+    full = _make_zip(
+        tmp_path / "f.zip",
+        {
+            **about,
+            "V/1.7/Assemblies/V.dll": "x",
+            "V/1.7/Defs/a.xml": "x",
+            "V/textures/a.png": "x",
+        },
+    )
+    action = zip_installer.plan(zip_installer.inspect_zip(full), installed)[0]
+    assert action.missing == [] and action.selected
+
+
+def test_zip_with_few_of_the_files_is_flagged(tmp_path: Path) -> None:
+    names = ["About/About.xml", *(f"Textures/{i}.png" for i in range(9))]
+    mod = _installed_tree(tmp_path / "Mods" / "T", names)
+    z = _make_zip(
+        tmp_path / "t.zip",
+        {"T/About/About.xml": _about("t.mod", "2"), "T/Textures/1.png": "x"},
+    )
+    assert zip_installer.missing_from_zip(zip_installer.inspect_zip(z)[0], mod) == [
+        "8 of 10 files"
+    ]

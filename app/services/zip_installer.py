@@ -10,17 +10,33 @@ installed folder's name, so the mod keeps its place in the load order.
 Pure Python, no Qt.
 """
 
+import os
 import re
 import shutil
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from loguru import logger
 
 BACKUP_FOLDER_NAME = "_RimSortMO2_Backup"
+
+# Folders that make up a mod, wherever they sit (root, Common/, 1.6/, ...)
+CONTENT_FOLDERS = {
+    "about",
+    "assemblies",
+    "assetbundles",
+    "defs",
+    "languages",
+    "patches",
+    "sounds",
+    "textures",
+}
+# Left out of the comparison: authors often drop these between releases
+IGNORED_FOLDERS = {".git", ".github", ".vs", ".vscode", "source", "obj", "bin"}
+_VERSION_FOLDER = re.compile(r"^v?\d+\.\d+$", re.IGNORECASE)
 
 
 @dataclass
@@ -51,6 +67,8 @@ class ZipAction:
     kind: str  # "update", "install" or "steam" (matches a Steam-managed copy)
     installed: InstalledMod | None = None
     selected: bool = True
+    # What the installed copy has and the zip lacks, when the zip looks partial
+    missing: list[str] = field(default_factory=list)
 
 
 def _version_key(version: str) -> tuple[int, ...]:
@@ -122,6 +140,68 @@ def scan_folder(folder: Path) -> list[ZipMod]:
     return newest_per_mod(found)
 
 
+def _content_files(relative_paths: list[str]) -> list[tuple[str, ...]]:
+    """Path parts of the files that count when comparing two copies of a mod."""
+    result: list[tuple[str, ...]] = []
+    for relative in relative_paths:
+        parts = tuple(p for p in relative.replace("\\", "/").split("/") if p)
+        if parts and not any(p.lower() in IGNORED_FOLDERS for p in parts[:-1]):
+            result.append(parts)
+    return result
+
+
+def _folder_names(files: list[tuple[str, ...]]) -> dict[str, str]:
+    """
+    Folders that matter, lowercase name to shown name: top level ones, and
+    content folders at any depth. Game version folders are left out, since
+    dropping support for an old version is normal.
+    """
+    names: dict[str, str] = {}
+    for parts in files:
+        for depth, part in enumerate(parts[:-1]):
+            if _VERSION_FOLDER.match(part):
+                continue
+            if depth == 0 or part.lower() in CONTENT_FOLDERS:
+                names.setdefault(part.lower(), part)
+            if part.lower() in CONTENT_FOLDERS:
+                break
+    return names
+
+
+def missing_from_zip(zip_mod: ZipMod, installed_path: Path) -> list[str]:
+    """
+    What a zip lacks compared to the installed copy, if it looks partial.
+
+    An update replaces the whole folder, so a zip with only the changed
+    files would wipe the rest of the mod. Returns the missing folder names,
+    or a file count when the folders match but most files are gone.
+    """
+    on_disk: list[str] = []
+    for directory, subfolders, files in os.walk(installed_path):
+        subfolders[:] = [d for d in subfolders if d.lower() not in IGNORED_FOLDERS]
+        base = os.path.relpath(directory, installed_path)
+        on_disk.extend(name if base == "." else f"{base}/{name}" for name in files)
+    installed = _content_files(on_disk)
+    prefix = f"{zip_mod.root}/" if zip_mod.root else ""
+    with zipfile.ZipFile(zip_mod.zip_path) as archive:
+        zipped = _content_files(
+            [
+                info.filename[len(prefix) :]
+                for info in archive.infolist()
+                if not info.is_dir() and info.filename.startswith(prefix)
+            ]
+        )
+    zip_folders = _folder_names(zipped)
+    missing = [
+        shown
+        for name, shown in sorted(_folder_names(installed).items())
+        if name not in zip_folders
+    ]
+    if not missing and len(zipped) * 2 < len(installed):
+        missing.append(f"{len(installed) - len(zipped)} of {len(installed)} files")
+    return missing
+
+
 def plan(zip_mods: list[ZipMod], installed: list[InstalledMod]) -> list[ZipAction]:
     """Decide update / install / Steam-managed for each zipped mod."""
     by_package: dict[str, list[InstalledMod]] = {}
@@ -132,7 +212,12 @@ def plan(zip_mods: list[ZipMod], installed: list[InstalledMod]) -> list[ZipActio
         matches = by_package.get(zip_mod.package_id.lower(), [])
         local = [m for m in matches if not m.managed_by_steam]
         if local:
-            actions.append(ZipAction(zip_mod, "update", local[0]))
+            missing = missing_from_zip(zip_mod, local[0].path)
+            actions.append(
+                ZipAction(
+                    zip_mod, "update", local[0], selected=not missing, missing=missing
+                )
+            )
         elif matches:
             # Steam would overwrite it; only install as a separate local copy
             actions.append(ZipAction(zip_mod, "steam", matches[0], selected=False))

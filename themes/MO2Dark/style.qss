@@ -1424,7 +1424,7 @@ QTreeWidget#mo2ConflictsTable {
     background-color: #323232;
     alternate-background-color: #383838;
 }
-QTreeWidget#mo2ProvidersTree, QTreeWidget#mo2ModSettingsTree {
+QTreeWidget#mo2ProvidersTree, QTreeWidget#mo2ModSettingsTree, QTreeWidget#mo2Filetree, QTreeWidget#mo2ZipTable {
     color: #dcdcdc;
     show-decoration-selected: 1;
     background-color: #2b2b2b;
@@ -1434,7 +1434,44 @@ QTreeWidget#mo2ProvidersTree, QTreeWidget#mo2ModSettingsTree {
     border-radius: 3px;
     padding-right: 5px;
 }
-QTreeWidget#mo2ProvidersTree, QTreeWidget#mo2ModSettingsTree {
+QTreeWidget#mo2ProvidersTree, QTreeWidget#mo2ModSettingsTree, QTreeWidget#mo2Filetree, QTreeWidget#mo2ZipTable {
     background-color: #323232;
     alternate-background-color: #383838;
+}
+QTabWidget#mo2RightTabs QTabBar::tab {
+    min-width: 0px;
+    margin: 0px;
+    padding: 5px 4px;
+    border-radius: 0px;
+}
+QToolButton#mo2ZipButton {
+    background-color: #3c3c3c;
+    border: 1px solid #555555;
+    border-radius: 4px;
+    padding: 0px 16px 0px 0px;
+}
+QToolButton#mo2ZipButton:hover {
+    background-color: #4a4a4a;
+}
+QToolButton#mo2ZipButton:pressed {
+    background-color: #2f2f2f;
+}
+QToolButton#mo2ZipButton::menu-button {
+    width: 15px;
+    border: 0px;
+    border-left: 1px solid #555555;
+}
+QDialog#mo2ZipDialog {
+    background-color: #323232;
+}
+QTreeWidget#mo2ZipTable::indicator, QTreeWidget#mo2ProvidersTree::indicator {
+    width: 12px;
+    height: 12px;
+    border: 1px solid #8a8a8a;
+    border-radius: 2px;
+    background-color: transparent;
+}
+QTreeWidget#mo2ZipTable::indicator:checked, QTreeWidget#mo2ProvidersTree::indicator:checked {
+    background-color: #5b8fc7;
+    border: 1px solid #5b8fc7;
 }

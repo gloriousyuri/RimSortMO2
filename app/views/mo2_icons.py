@@ -97,6 +97,19 @@ def _draw_save(p: QPainter) -> None:
     p.drawRect(QRectF(8, 13, 8, 6))
 
 
+def _draw_zip(p: QPainter) -> None:
+    # A box with an arrow going in: install or update from a zip
+    path = QPainterPath(QPointF(8, 10))
+    path.lineTo(4.5, 10)
+    path.lineTo(4.5, 19.5)
+    path.lineTo(19.5, 19.5)
+    path.lineTo(19.5, 10)
+    path.lineTo(16, 10)
+    p.drawPath(path)
+    p.drawLine(QPointF(12, 3.5), QPointF(12, 15))
+    _arrow_head(p, QPointF(12, 15.5), math.pi / 2, 4.5)
+
+
 DRAWERS: dict[str, Drawer] = {
     "refresh": _draw_refresh,
     "restore": _draw_restore,
@@ -105,6 +118,7 @@ DRAWERS: dict[str, Drawer] = {
     "dependencies": _draw_dependencies,
     "sort": _draw_sort,
     "save": _draw_save,
+    "zip": _draw_zip,
 }
 
 

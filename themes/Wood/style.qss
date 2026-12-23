@@ -1235,7 +1235,7 @@ QTreeWidget#mo2ConflictsTable {
     border-radius: 3px;
     padding-right: 5px;
 }
-QTreeWidget#mo2ProvidersTree, QTreeWidget#mo2ModSettingsTree {
+QTreeWidget#mo2ProvidersTree, QTreeWidget#mo2ModSettingsTree, QTreeWidget#mo2Filetree {
     color: #ffffff;
     show-decoration-selected: 1;
     background-color: #3b2f2f;
